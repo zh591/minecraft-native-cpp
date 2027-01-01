@@ -839,12 +839,28 @@ void run_game_ticks(GameLoopState& gs, double frame_now_t, double dt) {
                         if (auto* bm = g_meteor.find("baritone")) bm->enabled = g_baritone.is_running();
                         if (async_init) {
                             if (async_ok) {
-                                bool has_y = (g_baritone.goal_mode == BaritonePathfinder::GOAL_BLOCK);
-                                g_client.add_chat(std::string((const char*)u8"[Baritone] 已规划路径 (") +
-                                                  std::to_string(async_steps) +
-                                                  (const char*)u8" 步) -> (" + std::to_string(g_baritone.goal_x) + ", " +
-                                                  (has_y ? std::to_string(g_baritone.goal_y) : std::string("~")) + ", " +
-                                                  std::to_string(g_baritone.goal_z) + ")");
+                                if (!g_altoclef.active) {
+                                    static int s_last_plan_gx = 0, s_last_plan_gy = 0, s_last_plan_gz = 0, s_last_plan_mode = -1;
+                                    static uint64_t s_last_plan_ms = 0;
+                                    uint64_t now_ms = mc_plat::ticks_ms();
+                                    bool same_goal = (s_last_plan_gx == g_baritone.goal_x &&
+                                                      s_last_plan_gy == g_baritone.goal_y &&
+                                                      s_last_plan_gz == g_baritone.goal_z &&
+                                                      s_last_plan_mode == (int)g_baritone.goal_mode);
+                                    if (!same_goal || (now_ms - s_last_plan_ms) >= 3000ULL) {
+                                        s_last_plan_gx = g_baritone.goal_x;
+                                        s_last_plan_gy = g_baritone.goal_y;
+                                        s_last_plan_gz = g_baritone.goal_z;
+                                        s_last_plan_mode = (int)g_baritone.goal_mode;
+                                        s_last_plan_ms = now_ms;
+                                        bool has_y = (g_baritone.goal_mode == BaritonePathfinder::GOAL_BLOCK);
+                                        g_client.add_chat(std::string((const char*)u8"[Baritone] 已规划路径 (") +
+                                                          std::to_string(async_steps) +
+                                                          (const char*)u8" 步) -> (" + std::to_string(g_baritone.goal_x) + ", " +
+                                                          (has_y ? std::to_string(g_baritone.goal_y) : std::string("~")) + ", " +
+                                                          std::to_string(g_baritone.goal_z) + ")");
+                                    }
+                                }
                             } else if (!g_altoclef.active) {
                                 g_client.add_chat(std::string((const char*)u8"[Baritone] 寻路失败: ") + async_err);
                             }
@@ -896,7 +912,9 @@ void run_game_ticks(GameLoopState& gs, double frame_now_t, double dt) {
                                                           estimate_break_ticks_for_block, bar_arrived, bar_threats);
                     if (bar_arrived) {
                         if (auto* bm = g_meteor.find("baritone")) bm->enabled = false;
-                        g_client.add_chat((const char*)u8"[Baritone] 已到达目标位置!");
+                        if (!g_altoclef.active) {
+                            g_client.add_chat((const char*)u8"[Baritone] 已到达目标位置!");
+                        }
                         baritone_log_line("[ARRIVE] pos=(" + std::to_string(g_player.x) + "," +
                                           std::to_string(g_player.y) + "," + std::to_string(g_player.z) +
                                           ") goal=(" + std::to_string(g_baritone.goal_x) + "," +

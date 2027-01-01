@@ -86,6 +86,18 @@ bool is_food_drop_item(int item_id) {
            n == "rabbit" || n == "cod" || n == "salmon";
 }
 
+bool is_food_or_meat_key(const std::string& k) {
+    return k == "beef" || k == "cooked_beef" || k == "porkchop" || k == "cooked_porkchop" ||
+           k == "mutton" || k == "cooked_mutton" || k == "chicken" || k == "cooked_chicken" ||
+           k == "rabbit" || k == "cooked_rabbit" || k == "cod" || k == "cooked_cod" ||
+           k == "salmon" || k == "cooked_salmon" || k == "bread" || k == "apple" ||
+           k == "golden_apple" || k == "enchanted_golden_apple" || k == "baked_potato" ||
+           k == "potato" || k == "carrot" || k == "golden_carrot" || k == "melon_slice" ||
+           k == "sweet_berries" || k == "glow_berries" || k == "pumpkin_pie" ||
+           k == "cookie" || k == "mushroom_stew" || k == "rabbit_stew" ||
+           k == "beetroot_soup" || k == "dried_kelp" || k == "honey_bottle";
+}
+
 bool is_huntable_animal(const std::string& en) {
     return en == "cow" || en == "pig" || en == "sheep" || en == "chicken" || en == "rabbit" || en == "mooshroom";
 }
@@ -724,12 +736,16 @@ public:
     int target_food_pts = 24;
     int no_start_animal_ticks = 0;
     int hunt_cooldown = 0;
+    bool user_target_is_food = false;
 
     void reset_for_new_run() {
         no_start_animal_ticks = 0;
         hunt_cooldown = 0;
+        user_target_is_food = false;
         tgt_eid_ = -1;
         tgt_ticks_ = 0;
+        hunt_fail_seq_ = g_baritone.fail_seq;
+        animal_skip_.clear();
         drop_eid_ = -1;
         last_drop_eid_ = -1;
         last_drop_ticks_ = 0;
@@ -751,6 +767,10 @@ public:
                 it = drop_skip_.erase(it);
             } else ++it;
         }
+        for (auto it = animal_skip_.begin(); it != animal_skip_.end(); ) {
+            if (--(it->second) <= 0) it = animal_skip_.erase(it);
+            else ++it;
+        }
         const auto* am = g_meteor.find("altoclef");
         bool opt_food = am ? am->get_bool("auto_food", true) : true;
         bool opt_hunt = am ? am->get_bool("hunt_on_way", true) : true;
@@ -768,11 +788,14 @@ public:
 
         // When user explicitly asked `#get <item>`, interrupt if desperately hungry/hurt OR
         // proactively keep food stocked on surface during dynamically detected long-term goals!
-        bool long_term_refill = (mode == AltoClefBrain::MODE_GET_RESOURCE && target_food_pts >= 24 &&
+        // Skip proactive refill when the user's goal itself is already food/meat so we never steal control.
+        bool long_term_refill = (mode == AltoClefBrain::MODE_GET_RESOURCE &&
+                                 !user_target_is_food &&
+                                 target_food_pts >= 24 &&
                                  g_player.y >= 52.0 &&
                                  (active_kind_ == ACT_HUNT || active_kind_ == ACT_SMELT || active_kind_ == ACT_PICKUP
-                                      ? (pot_pts < target_food_pts && no_start_animal_ticks < 40)
-                                      : (pot_pts < (int)(target_food_pts * 0.6f))));
+                                      ? (pot_pts < target_food_pts)
+                                      : (pot_pts < (int)(target_food_pts * 0.6f) && hunt_cooldown == 0)));
         if (mode == AltoClefBrain::MODE_GET_RESOURCE && !desperate && !long_term_refill) {
             active_kind_ = ACT_NONE;
             return -1.0f;
@@ -819,11 +842,12 @@ public:
         bool need_more_food = (pot_pts < target_food_pts) || desperate;
         if (need_more_food && hunt_cooldown == 0) {
             double scan_r = desperate ? 96.0 : ((pot_pts < 12 && no_start_animal_ticks < 40) ? 48.0 : (opt_hunt ? 26.0 : 0.0));
-            if (no_start_animal_ticks < 40) no_start_animal_ticks++;
             if (scan_r > 0.0 && find_closest_animal(scan_r, hunt_eid_, hunt_x_, hunt_y_, hunt_z_, hunt_d_, hunt_name_)) {
+                no_start_animal_ticks = 0;
                 active_kind_ = ACT_HUNT;
                 return 70.0f;
             }
+            if (no_start_animal_ticks < 40) no_start_animal_ticks++;
         }
         active_kind_ = ACT_NONE;
         return -1.0f;
@@ -903,11 +927,25 @@ public:
             return;
         }
         if (active_kind_ == ACT_HUNT) {
-            if (hunt_eid_ != tgt_eid_) { tgt_eid_ = hunt_eid_; tgt_ticks_ = 0; }
+            if (hunt_eid_ != tgt_eid_) {
+                tgt_eid_ = hunt_eid_;
+                tgt_ticks_ = 0;
+                hunt_fail_seq_ = g_baritone.fail_seq;
+            }
             tgt_ticks_++;
+            if (g_baritone.fail_seq != hunt_fail_seq_) {
+                if (hunt_eid_ >= 0) animal_skip_[hunt_eid_] = 400;
+                tgt_eid_ = -1;
+                tgt_ticks_ = 0;
+                g_baritone.clear_goal();
+                hunt_fail_seq_ = g_baritone.fail_seq;
+                return;
+            }
             if (tgt_ticks_ > 280) {
+                if (hunt_eid_ >= 0) animal_skip_[hunt_eid_] = 300;
                 hunt_cooldown = 80;
                 tgt_eid_ = -1;
+                tgt_ticks_ = 0;
                 return;
             }
             if (hunt_d_ <= 3.1) {
@@ -953,8 +991,11 @@ public:
     }
     void stop(AltoContext& ctx) override {
         if (smelt_task_) { smelt_task_->stop(ctx); smelt_task_.reset(); }
+        user_target_is_food = false;
         tgt_eid_ = -1;
         tgt_ticks_ = 0;
+        hunt_fail_seq_ = g_baritone.fail_seq;
+        animal_skip_.clear();
         drop_eid_ = -1;
         last_drop_eid_ = -1;
         last_drop_ticks_ = 0;
@@ -974,6 +1015,8 @@ private:
     double last_drop_px_ = 0, last_drop_pz_ = 0;
     std::unordered_map<int, int> drop_skip_;
     std::unordered_map<int, int> drop_attempts_;
+    std::unordered_map<int, int> animal_skip_;
+    uint64_t hunt_fail_seq_ = 0;
     int hunt_eid_ = -1, tgt_eid_ = -1, tgt_ticks_ = 0;
     double hunt_x_ = 0, hunt_y_ = 0, hunt_z_ = 0, hunt_d_ = 0;
     std::string hunt_name_, status_;
@@ -1019,6 +1062,7 @@ private:
         int self_id = g_client.entityId.load();
         for (const auto& kv : g_client.entities) {
             const Entity& e = kv.second;
+            if (animal_skip_.count(e.id)) continue;
             double max_vy = (e.id == tgt_eid_) ? 16.0 : 12.0;
             if (e.id == self_id || e.is_item || std::fabs(e.y - g_player.y) > max_vy) continue;
             std::string en;
@@ -1265,6 +1309,12 @@ void AltoClefBrain::start_get_items(const std::vector<std::pair<std::string, int
     auto* fc = static_cast<FoodChain*>(food_chain_.get());
     fc->reset_for_new_run();
     fc->mode = MODE_GET_RESOURCE;
+    for (const auto& kv : items) {
+        if (is_food_or_meat_key(kv.first)) {
+            fc->user_target_is_food = true;
+            break;
+        }
+    }
     recompute_dynamic_budget();
     budget_tick_cd_ = 20;
     cached_tree_ms_ = 0;
