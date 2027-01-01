@@ -1,0 +1,470 @@
+﻿diff --git a/Cargo.lock b/Cargo.lock
+index 9a7c050..5d5a227 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3459,6 +3459,21 @@ dependencies = [
+  "serde",
+ ]
+ 
++[[package]]
++name = "pumpkin-embed"
++version = "0.1.0-dev+26.2-26.45"
++dependencies = [
++ "pumpkin",
++ "pumpkin-config",
++ "pumpkin-data",
++ "pumpkin-util",
++ "pumpkin-world",
++ "rayon",
++ "rustls",
++ "serde_json",
++ "tokio",
++]
++
+ [[package]]
+ name = "pumpkin-fuzzer"
+ version = "0.1.0-dev+26.2-26.45"
+diff --git a/Cargo.toml b/Cargo.toml
+index 0343ef5..17f6cc9 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -6,6 +6,7 @@ members = [
+     "crates/pumpkin-codecs",
+     "crates/pumpkin-config",
+     "crates/pumpkin-data",
++    "crates/pumpkin-embed",
+     "crates/pumpkin-gametest",
+     "crates/pumpkin-inventory",
+     "crates/pumpkin-macros",
+diff --git a/crates/pumpkin/src/block/mod.rs b/crates/pumpkin/src/block/mod.rs
+index baf304d..9bffd3f 100644
+--- a/crates/pumpkin/src/block/mod.rs
++++ b/crates/pumpkin/src/block/mod.rs
+@@ -451,6 +451,27 @@ pub struct BlockEvent {
+     pub data: u8,
+ }
+ 
++pub(crate) fn leaf_table_bonus_chance(block_name: &str, item_key: &str, fortune_level: usize) -> f32 {
++    if item_key == "apple" {
++        const APPLE_CHANCES: [f32; 5] = [0.005, 0.005_555_555_7, 0.006_25, 0.008_333_334, 0.025];
++        APPLE_CHANCES[fortune_level.min(4)]
++    } else if item_key == "stick" {
++        const STICK_CHANCES: [f32; 5] = [0.02, 0.022_222_223, 0.025, 0.033_333_335, 0.10];
++        STICK_CHANCES[fortune_level.min(4)]
++    } else if block_name == "jungle_leaves" {
++        const JUNGLE_SAPLING_CHANCES: [f32; 5] = [0.025, 0.027_777_778, 0.031_25, 0.041_666_668, 0.10];
++        JUNGLE_SAPLING_CHANCES[fortune_level.min(4)]
++    } else {
++        const SAPLING_CHANCES: [f32; 4] = [0.05, 0.062_5, 0.083_333_336, 0.10];
++        SAPLING_CHANCES[fortune_level.min(3)]
++    }
++}
++
++pub(crate) fn gravel_flint_chance(fortune_level: usize) -> f32 {
++    const FLINT_CHANCES: [f32; 4] = [0.10, 0.142_857_15, 0.25, 1.0];
++    FLINT_CHANCES[fortune_level.min(3)]
++}
++
+ pub fn drop_loot(
+     world: &Arc<World>,
+     block: &Block,
+@@ -458,13 +479,50 @@ pub fn drop_loot(
+     experience: bool,
+     params: &LootContextParameters,
+ ) {
++    let has_silk_touch = params.tool.as_ref().is_some_and(|tool| {
++        pumpkin_data::Enchantment::from_name("silk_touch")
++            .is_some_and(|e| tool.get_enchantment_level(e) > 0)
++    });
++    let has_shears = params.tool.as_ref().is_some_and(|tool| {
++        let name = tool
++            .item
++            .registry_key
++            .strip_prefix("minecraft:")
++            .unwrap_or(tool.item.registry_key);
++        name == "shears"
++    });
++    let fortune_level = params.tool.as_ref().map_or(0usize, |tool| {
++        pumpkin_data::Enchantment::from_name("fortune")
++            .map_or(0, |e| tool.get_enchantment_level(e))
++            .max(0) as usize
++    });
++
+     let key = format!("minecraft:blocks/{}", block.name);
+     if let Some(loot_table) = pumpkin_data::loot_table::get_loot_table(&key) {
+         let seed: i64 = rand::random();
+         let mut items = crate::world::loot::generate_loot_with_context(loot_table, seed, params);
+-        if block.has_tag(&tag::Block::MINECRAFT_LEAVES) {
+-            // TODO: Re-enable apple and stick drops for leaves once table bonus/drop chances are properly implemented
+-            items.retain(|stack| stack.item != &Item::APPLE && stack.item != &Item::STICK);
++        if block.has_tag(&tag::Block::MINECRAFT_LEAVES) && !has_silk_touch && !has_shears {
++            // Apply Vanilla 26.2 table_bonus drop probabilities (sapling 5% / jungle 2.5%, stick 2%, apple 0.5%)
++            items.retain(|stack| {
++                let item_key = stack
++                    .item
++                    .registry_key
++                    .strip_prefix("minecraft:")
++                    .unwrap_or(stack.item.registry_key);
++                if item_key == block.name {
++                    return true;
++                }
++                let chance = leaf_table_bonus_chance(block.name, item_key, fortune_level);
++                rand::random::<f32>() < chance
++            });
++        } else if block.id == Block::GRAVEL.id && !has_silk_touch {
++            let flint_chance = gravel_flint_chance(fortune_level);
++            let drop_item = if rand::random::<f32>() < flint_chance {
++                &Item::FLINT
++            } else {
++                &Item::GRAVEL
++            };
++            items = vec![ItemStack::new(1, drop_item)];
+         }
+         if !items.is_empty() {
+             let mut event = crate::plugin::block::block_drop_item::BlockDropItemEvent {
+@@ -485,11 +543,6 @@ pub fn drop_loot(
+         }
+     }
+ 
+-    let has_silk_touch = params.tool.as_ref().is_some_and(|tool| {
+-        pumpkin_data::Enchantment::from_name("silk_touch")
+-            .is_some_and(|e| tool.get_enchantment_level(e) > 0)
+-    });
+-
+     if experience
+         && !has_silk_touch
+         && let Some(experience) = &block.experience
+@@ -571,3 +624,38 @@ pub fn calculate_comparator_output(inventory: &dyn pumpkin_world::inventory::Inv
+     let output = 1.0 + percentage * 14.0;
+     output.floor() as u8
+ }
++
++#[cfg(test)]
++mod loot_chance_tests {
++    use super::{gravel_flint_chance, leaf_table_bonus_chance};
++
++    #[test]
++    fn leaf_and_gravel_drop_rates_match_vanilla() {
++        let oak_sapling = leaf_table_bonus_chance("oak_leaves", "oak_sapling", 0);
++        assert!((oak_sapling - 0.05).abs() < 1e-6);
++        let jungle_sapling = leaf_table_bonus_chance("jungle_leaves", "jungle_sapling", 0);
++        assert!((jungle_sapling - 0.025).abs() < 1e-6);
++        let stick = leaf_table_bonus_chance("oak_leaves", "stick", 0);
++        assert!((stick - 0.02).abs() < 1e-6);
++        let apple = leaf_table_bonus_chance("oak_leaves", "apple", 0);
++        assert!((apple - 0.005).abs() < 1e-6);
++
++        let n = 2000;
++        let mut sapling_drops = 0usize;
++        let mut flint_drops = 0usize;
++        let flint_p = gravel_flint_chance(0);
++        assert!((gravel_flint_chance(3) - 1.0).abs() < 1e-6);
++        for _ in 0..n {
++            if rand::random::<f32>() < oak_sapling {
++                sapling_drops += 1;
++            }
++            if rand::random::<f32>() < flint_p {
++                flint_drops += 1;
++            }
++        }
++        let sapling_rate = sapling_drops as f32 / n as f32;
++        let flint_rate = flint_drops as f32 / n as f32;
++        assert!(sapling_rate > 0.02 && sapling_rate < 0.10, "sapling_rate={sapling_rate}");
++        assert!(flint_rate > 0.05 && flint_rate < 0.18, "flint_rate={flint_rate}");
++    }
++}
+diff --git a/crates/pumpkin/src/data/mod.rs b/crates/pumpkin/src/data/mod.rs
+index 4c8a173..6844f04 100644
+--- a/crates/pumpkin/src/data/mod.rs
++++ b/crates/pumpkin/src/data/mod.rs
+@@ -35,6 +35,17 @@ impl VanillaData {
+             whitelist_config: RwLock::new(whitelist::WhitelistConfig::load()),
+         }
+     }
++
++    #[must_use]
++    pub fn empty_in_memory() -> Self {
++        Self {
++            banned_ip_list: RwLock::new(banned_ip::BannedIpList::default()),
++            banned_player_list: RwLock::new(banned_player::BannedPlayerList::default()),
++            operator_config: RwLock::new(op::OperatorConfig::default()),
++            user_cache: RwLock::new(usercache::UserCache::empty_in_memory()),
++            whitelist_config: RwLock::new(whitelist::WhitelistConfig::default()),
++        }
++    }
+ }
+ 
+ pub trait LoadJSONConfiguration {
+diff --git a/crates/pumpkin/src/data/usercache.rs b/crates/pumpkin/src/data/usercache.rs
+index 78b93e3..0c96aae 100644
+--- a/crates/pumpkin/src/data/usercache.rs
++++ b/crates/pumpkin/src/data/usercache.rs
+@@ -32,9 +32,17 @@ pub struct UserCache {
+     profiles_by_name: FxHashMap<String, UserCacheEntry>,
+     profiles_by_uuid: FxHashMap<Uuid, UserCacheEntry>,
+     operation_count: u64,
++    in_memory: bool,
+ }
+ 
+ impl UserCache {
++    #[must_use]
++    pub fn empty_in_memory() -> Self {
++        Self {
++            in_memory: true,
++            ..Self::default()
++        }
++    }
+     fn path() -> std::path::PathBuf {
+         env::current_dir()
+             .unwrap_or_else(|_| ".".into())
+@@ -54,6 +62,9 @@ impl UserCache {
+     }
+ 
+     pub fn save(&self) {
++        if self.in_memory {
++            return;
++        }
+         let path = Self::path();
+         if let Some(parent) = path.parent()
+             && let Err(error) = fs::create_dir_all(parent)
+diff --git a/crates/pumpkin/src/lib.rs b/crates/pumpkin/src/lib.rs
+index b118726..f5d86cd 100644
+--- a/crates/pumpkin/src/lib.rs
++++ b/crates/pumpkin/src/lib.rs
+@@ -205,14 +205,31 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
+ }
+ 
+ pub static SHOULD_STOP: AtomicBool = AtomicBool::new(false);
+-pub static STOP_INTERRUPT: LazyLock<CancellationToken> = LazyLock::new(CancellationToken::new);
++static STOP_INTERRUPT_CELL: LazyLock<std::sync::RwLock<CancellationToken>> =
++    LazyLock::new(|| std::sync::RwLock::new(CancellationToken::new()));
+ pub static SERVER_IS_STOPPING: AtomicBool = AtomicBool::new(false);
+ pub static CRASH_REPORT: OnceLock<CrashReport> = OnceLock::new();
+ pub static SERVER_EXIT_CODE: AtomicI32 = AtomicI32::new(0);
+ 
++pub fn stop_token() -> CancellationToken {
++    STOP_INTERRUPT_CELL
++        .read()
++        .unwrap_or_else(std::sync::PoisonError::into_inner)
++        .clone()
++}
++
++pub fn reset_stop_state() {
++    SHOULD_STOP.store(false, Ordering::Release);
++    SERVER_IS_STOPPING.store(false, Ordering::Release);
++    SERVER_EXIT_CODE.store(0, Ordering::Release);
++    *STOP_INTERRUPT_CELL
++        .write()
++        .unwrap_or_else(std::sync::PoisonError::into_inner) = CancellationToken::new();
++}
++
+ pub fn stop_server() {
+     SHOULD_STOP.store(true, Ordering::Relaxed);
+-    STOP_INTERRUPT.cancel();
++    stop_token().cancel();
+ }
+ 
+ pub fn stop_or_exit_server() {
+@@ -346,6 +363,32 @@ impl PumpkinServer {
+         }
+     }
+ 
++    pub async fn new_embedded(
++        basic_config: BasicConfiguration,
++        advanced_config: AdvancedConfiguration,
++        vanilla_data: VanillaData,
++    ) -> Result<Self, String> {
++        let _ = LOGGER_IMPL.set(None);
++        let server = Server::new(basic_config, advanced_config, vanilla_data).await;
++        let address = server.advanced_config.networking.java.address;
++        let listener = TcpListener::bind(address)
++            .await
++            .map_err(|e| format!("Failed to bind TcpListener on {address}: {e}"))?;
++        let ticker_server = server.clone();
++        std::thread::Builder::new()
++            .name("Server-Ticker".into())
++            .spawn(move || {
++                Ticker::run(&ticker_server);
++            })
++            .map_err(|e| format!("Failed to spawn Server-Ticker thread: {e}"))?;
++        Ok(Self {
++            server,
++            tcp_listener: Some(listener),
++            bedrock_status: None,
++            nethernet_listener: None,
++        })
++    }
++
+     async fn bind_nethernet(
+         server: &Arc<Server>,
+         ice_socket: Option<IceSocket>,
+@@ -681,7 +724,7 @@ impl PumpkinServer {
+             },
+ 
+             // Branch for the global stop signal
+-            () = STOP_INTERRUPT.cancelled() => {
++            () = stop_token().cancelled_owned() => {
+                 return false;
+             }
+         }
+@@ -808,7 +851,8 @@ fn setup_console(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, server: A
+     server.clone().spawn_task(async move {
+         while !SHOULD_STOP.load(Ordering::Relaxed) {
+             let t1 = rx.recv();
+-            let t2 = STOP_INTERRUPT.cancelled();
++            let stop = stop_token();
++            let t2 = stop.cancelled();
+ 
+             let result = select! {
+                 line = t1 => line,
+diff --git a/crates/pumpkin/src/net/bedrock/nethernet.rs b/crates/pumpkin/src/net/bedrock/nethernet.rs
+index 8057b84..0c0d6fd 100644
+--- a/crates/pumpkin/src/net/bedrock/nethernet.rs
++++ b/crates/pumpkin/src/net/bedrock/nethernet.rs
+@@ -50,7 +50,7 @@ use webrtc::{
+     },
+ };
+ 
+-use crate::STOP_INTERRUPT;
++use crate::stop_token;
+ use crate::net::bedrock::status::IceSocket;
+ 
+ pub mod discovery;
+@@ -126,7 +126,7 @@ impl NetherNetListener {
+                 listener,
+                 router.into_make_service_with_connect_info::<SocketAddr>(),
+             )
+-            .with_graceful_shutdown(STOP_INTERRUPT.clone().cancelled_owned())
++            .with_graceful_shutdown(stop_token().cancelled_owned())
+             .await;
+             if let Err(error) = result {
+                 warn!("NetherNet signaling server stopped: {error}");
+diff --git a/crates/pumpkin/src/net/bedrock/nethernet/ice_router.rs b/crates/pumpkin/src/net/bedrock/nethernet/ice_router.rs
+index bced79a..d411703 100644
+--- a/crates/pumpkin/src/net/bedrock/nethernet/ice_router.rs
++++ b/crates/pumpkin/src/net/bedrock/nethernet/ice_router.rs
+@@ -7,7 +7,7 @@ use std::{
+ use tokio::{net::UdpSocket, sync::mpsc};
+ use tracing::trace;
+ 
+-use crate::{STOP_INTERRUPT, net::bedrock::status::IceSocket};
++use crate::{stop_token, net::bedrock::status::IceSocket};
+ 
+ enum Command {
+     Register {
+@@ -103,7 +103,7 @@ async fn run(
+ 
+     loop {
+         tokio::select! {
+-            () = STOP_INTERRUPT.cancelled() => break,
++            () = stop_token().cancelled_owned() => break,
+             Some(command) = commands.recv() => match command {
+                 Command::Register { ufrag, internal, candidates } => {
+                     if let Some(old) = routes.insert(internal, Route {
+diff --git a/crates/pumpkin/src/net/lan_broadcast.rs b/crates/pumpkin/src/net/lan_broadcast.rs
+index c6529f9..d8a3174 100644
+--- a/crates/pumpkin/src/net/lan_broadcast.rs
++++ b/crates/pumpkin/src/net/lan_broadcast.rs
+@@ -6,7 +6,7 @@ use tokio::net::UdpSocket;
+ use tokio::{select, time};
+ use tracing::{error, info, warn};
+ 
+-use crate::{SHOULD_STOP, STOP_INTERRUPT};
++use crate::{SHOULD_STOP, stop_token};
+ 
+ /// The standard Minecraft multicast address used for LAN discovery
+ ///
+@@ -72,7 +72,8 @@ impl LANBroadcast {
+ 
+         while !SHOULD_STOP.load(Ordering::Relaxed) {
+             let t1 = interval.tick();
+-            let t2 = STOP_INTERRUPT.cancelled();
++            let stop = stop_token();
++            let t2 = stop.cancelled();
+ 
+             let should_continue = select! {
+                 _ = t1 => true,
+diff --git a/crates/pumpkin/src/net/query.rs b/crates/pumpkin/src/net/query.rs
+index 2c86cba..b09e5ed 100644
+--- a/crates/pumpkin/src/net/query.rs
++++ b/crates/pumpkin/src/net/query.rs
+@@ -15,7 +15,7 @@ use rand::RngExt;
+ use tokio::{net::UdpSocket, sync::RwLock, time};
+ use tracing::{error, info};
+ 
+-use crate::{SHOULD_STOP, STOP_INTERRUPT, server::Server};
++use crate::{SHOULD_STOP, stop_token, server::Server};
+ 
+ pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
+     let Ok(socket) = UdpSocket::bind(query_addr).await else {
+@@ -54,7 +54,7 @@ pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
+ 
+         let recv_result = tokio::select! {
+             result = socket.recv_from(&mut buf) => Some(result),
+-            () = STOP_INTERRUPT.cancelled() => None,
++            () = stop_token().cancelled_owned() => None,
+         };
+ 
+         let Some(Ok((length, addr))) = recv_result else {
+diff --git a/crates/pumpkin/src/net/rcon/mod.rs b/crates/pumpkin/src/net/rcon/mod.rs
+index 218c63d..99cc451 100644
+--- a/crates/pumpkin/src/net/rcon/mod.rs
++++ b/crates/pumpkin/src/net/rcon/mod.rs
+@@ -15,7 +15,7 @@ use tokio::{
+ use tracing::{debug, error, info, warn};
+ 
+ use crate::command::CommandSender;
+-use crate::{SHOULD_STOP, STOP_INTERRUPT, server::Server};
++use crate::{SHOULD_STOP, stop_token, server::Server};
+ 
+ pub use pumpkin_protocol::rcon as packet;
+ 
+@@ -46,7 +46,8 @@ impl RCONServer {
+         while !SHOULD_STOP.load(Ordering::Relaxed) {
+             let await_new_client = || async {
+                 let t1 = listener.accept();
+-                let t2 = STOP_INTERRUPT.cancelled();
++                let stop = stop_token();
++                let t2 = stop.cancelled();
+ 
+                 select! {
+                     client = t1 => Some(client),
+diff --git a/crates/pumpkin/src/server/ticker.rs b/crates/pumpkin/src/server/ticker.rs
+index ae45c2b..08adb0a 100644
+--- a/crates/pumpkin/src/server/ticker.rs
++++ b/crates/pumpkin/src/server/ticker.rs
+@@ -1,7 +1,7 @@
+ use super::server_test_manager::drain_game_test_queue;
+ 
+ use crate::{
+-    STOP_INTERRUPT,
++    stop_token,
+     plugin::server::{
+         server_tick_end::ServerTickEndEvent, server_tick_start::ServerTickStartEvent,
+     },
+@@ -77,14 +77,14 @@ impl Ticker {
+ 
+             next_tick += tick_interval;
+ 
+-            if STOP_INTERRUPT.is_cancelled() {
++            if stop_token().is_cancelled() {
+                 break 'ticker;
+             }
+ 
+             let now = Instant::now();
+             if next_tick > now {
+                 let sleep_duration = next_tick - now;
+-                let cancelled = STOP_INTERRUPT.clone();
++                let cancelled = stop_token();
+                 server.runtime.block_on(async {
+                     tokio::select! {
+                         () = tokio::time::sleep(sleep_duration) => {},
+@@ -92,7 +92,7 @@ impl Ticker {
+                     }
+                 });
+ 
+-                if STOP_INTERRUPT.is_cancelled() {
++                if stop_token().is_cancelled() {
+                     break 'ticker;
+                 }
+             }

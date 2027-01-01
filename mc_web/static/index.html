@@ -1,0 +1,1136 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Minecraft 26.2 Web 客户端 (C++ 后端 + 原版纹理)</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-user-select:none; user-select:none; font-family:"Minecraft", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  html, body { width:100%; height:100%; overflow:hidden; background:#111; color:#fff; }
+  #canvas { width:100%; height:100%; display:block; outline:none; }
+
+  /* 准星 */
+  #crosshair {
+    position:fixed; top:50%; left:50%; width:20px; height:20px; margin:-10px 0 0 -10px;
+    pointer-events:none; z-index:20;
+  }
+  #crosshair::before, #crosshair::after {
+    content:''; position:absolute; background:#fff; mix-blend-mode:difference;
+  }
+  #crosshair::before { width:2px; height:16px; left:9px; top:2px; }
+  #crosshair::after { width:16px; height:2px; top:9px; left:2px; }
+
+  /* HUD 顶部信息 */
+  #hud-top {
+    position:fixed; top:12px; left:14px; font-size:13px; line-height:1.6;
+    text-shadow:1px 1px 2px #000, 0 0 4px #000; z-index:15; pointer-events:none;
+    background:rgba(0,0,0,0.35); padding:6px 12px; border-radius:6px; border:1px solid rgba(255,255,255,0.1);
+  }
+  #hud-top b { color:#55FF55; }
+  #hud-top span.gold { color:#FFAA00; }
+  #hud-top span.blue { color:#55FFFF; }
+
+  /* 右上角快捷菜单 */
+  #top-right-bar {
+    position:fixed; top:12px; right:14px; z-index:25; display:flex; gap:8px;
+  }
+  .btn-hud {
+    background:rgba(20,20,20,0.7); color:#fff; border:1px solid rgba(255,255,255,0.3);
+    padding:6px 14px; border-radius:6px; cursor:pointer; font-size:13px; font-weight:bold;
+    transition:background 0.2s; backdrop-filter:blur(4px);
+  }
+  .btn-hud:hover { background:rgba(60,60,60,0.85); border-color:#fff; }
+
+  /* 底部快捷栏 Hotbar */
+  #hotbar-container {
+    position:fixed; bottom:14px; left:50%; transform:translateX(-50%);
+    display:flex; gap:4px; padding:4px; background:rgba(0,0,0,0.65);
+    border:2px solid #333; border-radius:8px; z-index:20; box-shadow:0 4px 16px rgba(0,0,0,0.6);
+  }
+  .hotbar-slot {
+    width:48px; height:48px; border:2px solid #555; border-radius:6px;
+    background:rgba(30,30,30,0.8); display:flex; align-items:center; justify-content:center;
+    position:relative; cursor:pointer; image-rendering:pixelated;
+  }
+  .hotbar-slot.active {
+    border-color:#FFAA00; box-shadow:0 0 10px rgba(255,170,0,0.8);
+    background:rgba(60,50,30,0.9);
+  }
+  .hotbar-slot img {
+    width:32px; height:32px; image-rendering:pixelated; pointer-events:none;
+  }
+  .hotbar-slot .num {
+    position:absolute; bottom:2px; right:4px; font-size:10px; color:#aaa; font-weight:bold;
+  }
+
+  /* 聊天窗口 */
+  #chat-container {
+    position:fixed; bottom:76px; left:14px; width:360px; max-height:220px;
+    display:flex; flex-direction:column; z-index:25; pointer-events:none;
+  }
+  #chat-messages {
+    overflow-y:auto; display:flex; flex-direction:column; gap:4px;
+    font-size:12px; text-shadow:1px 1px 2px #000; padding:6px;
+  }
+  .chat-msg {
+    background:rgba(0,0,0,0.45); padding:3px 6px; border-radius:4px; word-break:break-all;
+    animation:fadeIn 0.2s ease;
+  }
+  .chat-msg .sender { color:#FFAA00; font-weight:bold; margin-right:4px; }
+  .chat-msg.system { color:#55FFFF; }
+  #chat-input-bar {
+    display:none; margin-top:4px; pointer-events:auto;
+  }
+  #chat-input {
+    width:100%; padding:8px 10px; background:rgba(0,0,0,0.8); border:1px solid #777;
+    border-radius:4px; color:#fff; font-size:13px; outline:none;
+  }
+
+  /* 模态框 / 菜单 */
+  .modal-overlay {
+    position:fixed; inset:0; background:rgba(0,0,0,0.75); backdrop-filter:blur(6px);
+    display:flex; align-items:center; justify-content:center; z-index:100;
+  }
+  .modal-overlay.hidden { display:none; }
+  .modal-card {
+    background:#1E1E1E; border:2px solid #555; border-radius:12px; width:90%; max-width:620px;
+    max-height:85vh; overflow-y:auto; padding:24px; box-shadow:0 8px 32px rgba(0,0,0,0.8);
+  }
+  .modal-title {
+    font-size:22px; font-weight:bold; color:#FFAA00; text-align:center; margin-bottom:4px;
+  }
+  .modal-subtitle {
+    font-size:12px; color:#aaa; text-align:center; margin-bottom:18px;
+  }
+
+  /* 服务器列表 */
+  .section-title { font-size:14px; font-weight:bold; color:#55FF55; margin:14px 0 8px; }
+  .server-list { display:flex; flex-direction:column; gap:8px; margin-bottom:16px; }
+  .server-item {
+    background:#2A2A2A; border:1px solid #444; border-radius:8px; padding:10px 14px;
+    display:flex; justify-content:space-between; align-items:center; transition:background 0.2s;
+  }
+  .server-item:hover { background:#333; border-color:#666; }
+  .server-info { flex:1; cursor:pointer; }
+  .server-name { font-size:14px; font-weight:bold; color:#fff; }
+  .server-ip { font-size:12px; color:#888; margin-top:2px; }
+  .server-status { font-size:11px; color:#aaa; margin-top:3px; }
+  .server-status.online { color:#55FF55; }
+  .server-actions { display:flex; gap:6px; }
+
+  .btn {
+    background:#444; color:#fff; border:1px solid #666; border-radius:6px;
+    padding:6px 14px; font-size:12px; font-weight:bold; cursor:pointer; transition:all 0.2s;
+  }
+  .btn:hover { background:#555; border-color:#888; }
+  .btn-primary {
+    background:#2A7A2A; border-color:#3FB93F; color:#fff; font-size:14px; padding:10px 20px;
+  }
+  .btn-primary:hover { background:#329632; }
+  .btn-gold {
+    background:#996600; border-color:#DDAA00; color:#fff; font-size:14px; padding:10px 20px;
+  }
+  .btn-gold:hover { background:#B37700; }
+
+  /* 输入控件 */
+  .form-group { margin-bottom:12px; }
+  .form-label { display:block; font-size:12px; color:#ccc; margin-bottom:4px; }
+  .form-input {
+    width:100%; padding:9px 12px; background:#141414; border:1px solid #444;
+    border-radius:6px; color:#fff; font-size:13px; outline:none;
+  }
+  .form-input:focus { border-color:#FFAA00; }
+  .form-row { display:flex; gap:10px; }
+
+  /* 连接状态浮层 */
+  #conn-overlay {
+    position:fixed; top:70px; left:50%; transform:translateX(-50%);
+    background:rgba(20,20,20,0.92); border:1px solid #FFAA00; border-radius:8px;
+    padding:10px 20px; z-index:30; display:flex; align-items:center; gap:12px;
+    box-shadow:0 4px 20px rgba(0,0,0,0.8);
+  }
+  #conn-overlay.hidden { display:none; }
+  .spinner {
+    width:16px; height:16px; border:2px solid #555; border-top-color:#FFAA00;
+    border-radius:50%; animation:spin 0.8s linear infinite;
+  }
+
+  /* 操作提示 */
+  #controls-hint {
+    position:fixed; bottom:14px; right:14px; font-size:11px; color:#aaa;
+    background:rgba(0,0,0,0.4); padding:6px 10px; border-radius:6px; pointer-events:none;
+    text-shadow:1px 1px 2px #000; z-index:15; line-height:1.5;
+  }
+
+  @keyframes spin { to { transform:rotate(360deg); } }
+  @keyframes fadeIn { from { opacity:0; transform:translateY(4px); } to { opacity:1; transform:none; } }
+</style>
+</head>
+<body>
+
+<canvas id="canvas"></canvas>
+<div id="crosshair"></div>
+
+<!-- HUD 顶部信息 -->
+<div id="hud-top">
+  <div><b>Minecraft 26.2 WebClient</b> · <span class="gold" id="stat-mode">本地沙盒模式</span></div>
+  <div>坐标: X: <span id="pos-x" class="blue">0.0</span> Y: <span id="pos-y" class="blue">26.0</span> Z: <span id="pos-z" class="blue">0.0</span> · FPS: <span id="stat-fps">60</span></div>
+  <div>准星目标: <span id="target-block" class="gold">无</span> · 飞行: <span id="stat-fly">关闭 (按F切换)</span></div>
+</div>
+
+<!-- 右上角按钮 -->
+<div id="top-right-bar">
+  <button class="btn-hud" id="btn-server-modal">🌐 服务器列表 (26.2)</button>
+  <button class="btn-hud" id="btn-reset-pos">🏠 回出生点</button>
+</div>
+
+<!-- 底部快捷栏 Hotbar -->
+<div id="hotbar-container"></div>
+
+<!-- 聊天框 -->
+<div id="chat-container">
+  <div id="chat-messages">
+    <div class="chat-msg system">欢迎来到 Minecraft 26.2 Web 客户端！</div>
+    <div class="chat-msg system">C++ 后端驱动 · 提取自 26.2.jar 原版纹理 · 支持协议 776。</div>
+    <div class="chat-msg system">按 [T] 或 [回车] 开启聊天输入，[ESC] 退出鼠标锁定。</div>
+  </div>
+  <div id="chat-input-bar">
+    <input type="text" id="chat-input" placeholder="按回车发送消息，输入 /help 查看命令..." />
+  </div>
+</div>
+
+<!-- 连接状态浮层 -->
+<div id="conn-overlay" class="hidden">
+  <div class="spinner"></div>
+  <div id="conn-msg">正在连接服务器...</div>
+  <button class="btn" id="btn-cancel-conn" style="padding:2px 8px; font-size:11px;">断开</button>
+</div>
+
+<!-- 操作按键提示 -->
+<div id="controls-hint">
+  W/A/S/D: 移动 | 空格: 跳跃 | 左键: 破坏 | 右键: 放置<br>
+  F: 切换飞行 | T / 回车: 聊天 | 1-9: 切换方块
+</div>
+
+<!-- 服务器连接模态框 -->
+<div id="modal-server" class="modal-overlay">
+  <div class="modal-card">
+    <div class="modal-title">Minecraft 26.2 服务器连接</div>
+    <div class="modal-subtitle">使用 C++ 高性能后端连接 · 协议版本 776 · 原版高清方块纹理</div>
+
+    <div class="section-title">📂 从 servers.dat 读取的服务器</div>
+    <div class="server-list" id="saved-servers-list">
+      <div style="color:#888; font-size:12px; text-align:center; padding:10px;">正在从 C++ 后端加载 servers.dat...</div>
+    </div>
+
+    <div class="section-title">✏️ 手动输入 26.2 服务器</div>
+    <div class="form-row">
+      <div class="form-group" style="flex:2;">
+        <label class="form-label">服务器地址 (Host)</label>
+        <input type="text" class="form-input" id="input-host" value="3c3u.org" placeholder="例如: 3c3u.org 或 127.0.0.1" />
+      </div>
+      <div class="form-group" style="flex:1;">
+        <label class="form-label">端口 (Port)</label>
+        <input type="number" class="form-input" id="input-port" value="25565" />
+      </div>
+    </div>
+    <div class="form-group">
+      <label class="form-label">玩家名称 (Username)</label>
+      <input type="text" class="form-input" id="input-username" value="WebSteve" />
+    </div>
+
+    <div style="display:flex; justify-content:space-between; margin-top:20px;">
+      <button class="btn btn-gold" id="btn-local-world">🌲 单机探索 / 本地沙盒</button>
+      <div style="display:flex; gap:8px;">
+        <button class="btn" id="btn-ping-target">⚡ 测试 Ping</button>
+        <button class="btn btn-primary" id="btn-join-server">🚀 加入 26.2 服务器</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="three.min.js"></script>
+<script>
+(function() {
+"use strict";
+
+/* ============================================================
+   方块定义与原版纹理映射 (从 26.2.jar 提取)
+   ============================================================ */
+const BLOCKS = {
+  0: { name: '空气', transparent: true },
+  1: { 
+    name: '草方块', 
+    top: 'textures/blocks/grass_block_top_tinted.png', 
+    side: 'textures/blocks/grass_block_side.png', 
+    bottom: 'textures/blocks/dirt.png' 
+  },
+  2: { name: '泥土', all: 'textures/blocks/dirt.png' },
+  3: { name: '石头', all: 'textures/blocks/stone.png' },
+  4: { name: '圆石', all: 'textures/blocks/cobblestone.png' },
+  5: { 
+    name: '橡木原木', 
+    side: 'textures/blocks/oak_log.png', 
+    top: 'textures/blocks/oak_log_top.png', 
+    bottom: 'textures/blocks/oak_log_top.png' 
+  },
+  6: { name: '橡木树叶', all: 'textures/blocks/oak_leaves_tinted.png', cutout: true },
+  7: { name: '橡木木板', all: 'textures/blocks/oak_planks.png' },
+  8: { name: '玻璃', all: 'textures/blocks/glass.png', transparent: true, opacity: 0.65 },
+  9: { name: '沙子', all: 'textures/blocks/sand.png' },
+  10: { name: '沙砾', all: 'textures/blocks/gravel.png' },
+  11: { name: '基岩', all: 'textures/blocks/bedrock.png' },
+  12: { name: '水', all: 'textures/blocks/water_still.png', transparent: true, opacity: 0.6 },
+  13: { name: '砖块', all: 'textures/blocks/bricks.png' },
+  14: { 
+    name: '工作台', 
+    top: 'textures/blocks/crafting_table_top.png', 
+    front: 'textures/blocks/crafting_table_front.png', 
+    side: 'textures/blocks/crafting_table_side.png', 
+    bottom: 'textures/blocks/oak_planks.png' 
+  },
+  15: { 
+    name: '熔炉', 
+    front: 'textures/blocks/furnace_front.png', 
+    side: 'textures/blocks/furnace_side.png', 
+    top: 'textures/blocks/furnace_top.png', 
+    bottom: 'textures/blocks/furnace_top.png' 
+  },
+  16: { name: '钻石块', all: 'textures/blocks/diamond_block.png' },
+  17: { name: '金块', all: 'textures/blocks/gold_block.png' },
+  18: { name: '铁块', all: 'textures/blocks/iron_block.png' },
+  19: { name: '黑曜石', all: 'textures/blocks/obsidian.png' },
+  20: { name: '书架', side: 'textures/blocks/bookshelf.png', top: 'textures/blocks/oak_planks.png', bottom: 'textures/blocks/oak_planks.png' },
+  21: { name: 'TNT', top: 'textures/blocks/tnt_top.png', side: 'textures/blocks/tnt_side.png', bottom: 'textures/blocks/tnt_bottom.png' }
+};
+
+const HOTBAR_BLOCKS = [1, 2, 3, 4, 7, 5, 6, 8, 16];
+let selectedBlockId = HOTBAR_BLOCKS[0];
+
+/* ============================================================
+   纹理加载器 (最近邻过滤，原汁原味像素风格)
+   ============================================================ */
+const textureLoader = new THREE.TextureLoader();
+const textureCache = {};
+
+function loadTexture(path) {
+  if (textureCache[path]) return textureCache[path];
+  const tex = textureLoader.load(path);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  textureCache[path] = tex;
+  return tex;
+}
+
+// 预加载材质库
+const blockMaterials = {};
+function getBlockMaterials(id) {
+  if (blockMaterials[id]) return blockMaterials[id];
+  const def = BLOCKS[id];
+  if (!def || def.transparent && !def.all) return null;
+
+  function makeMat(texPath) {
+    const tex = loadTexture(texPath);
+    const opts = { map: tex };
+    if (def.cutout) {
+      opts.alphaTest = 0.5;
+      opts.transparent = true;
+    }
+    if (def.transparent) {
+      opts.transparent = true;
+      opts.opacity = def.opacity || 0.7;
+    }
+    return new THREE.MeshLambertMaterial(opts);
+  }
+
+  // 6面顺序: [right(+x), left(-x), top(+y), bottom(-y), front(+z), back(-z)]
+  if (def.all) {
+    const m = makeMat(def.all);
+    blockMaterials[id] = [m, m, m, m, m, m];
+  } else {
+    const mTop = makeMat(def.top || def.side);
+    const mBottom = makeMat(def.bottom || def.side);
+    const mSide = makeMat(def.side || def.front);
+    const mFront = def.front ? makeMat(def.front) : mSide;
+    blockMaterials[id] = [mSide, mSide, mTop, mBottom, mFront, mSide];
+  }
+  return blockMaterials[id];
+}
+
+/* ============================================================
+   Three.js 场景与渲染初始化
+   ============================================================ */
+const canvas = document.getElementById('canvas');
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x78A7FF);
+scene.fog = new THREE.FogExp2(0x78A7FF, 0.015);
+
+const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 500);
+const renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: false, powerPreference: "high-performance" });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(window.devicePixelRatio || 1);
+
+// 光照
+const ambientLight = new THREE.AmbientLight(0xffffff, 0.65);
+scene.add(ambientLight);
+const sunLight = new THREE.DirectionalLight(0xfff7e6, 0.75);
+sunLight.position.set(50, 100, 30);
+scene.add(sunLight);
+
+// 目标方块选中边框线
+const outlineGeo = new THREE.BoxGeometry(1.002, 1.002, 1.002);
+const outlineMat = new THREE.MeshBasicMaterial({ color: 0x000000, wireframe: true });
+const targetOutline = new THREE.Mesh(outlineGeo, outlineMat);
+targetOutline.visible = false;
+scene.add(targetOutline);
+
+/* ============================================================
+   体素区块世界管理
+   ============================================================ */
+const CHUNK_W = 16, CHUNK_H = 64;
+const worldChunks = new Map(); // key: "cx,cz" -> { cx, cz, blocks: Uint8Array, mesh: Mesh }
+
+function chunkKey(cx, cz) { return `${cx},${cz}`; }
+
+function getBlock(wx, wy, wz) {
+  if (wy < 0 || wy >= CHUNK_H) return 0;
+  const cx = Math.floor(wx / CHUNK_W);
+  const cz = Math.floor(wz / CHUNK_W);
+  const chunk = worldChunks.get(chunkKey(cx, cz));
+  if (!chunk) return 0;
+  const lx = ((wx % CHUNK_W) + CHUNK_W) % CHUNK_W;
+  const lz = ((wz % CHUNK_W) + CHUNK_W) % CHUNK_W;
+  const idx = (wy * CHUNK_W + lz) * CHUNK_W + lx;
+  return chunk.blocks[idx] || 0;
+}
+
+function setBlockLocal(wx, wy, wz, blockId) {
+  if (wy < 0 || wy >= CHUNK_H) return;
+  const cx = Math.floor(wx / CHUNK_W);
+  const cz = Math.floor(wz / CHUNK_W);
+  let chunk = worldChunks.get(chunkKey(cx, cz));
+  if (!chunk) return;
+  const lx = ((wx % CHUNK_W) + CHUNK_W) % CHUNK_W;
+  const lz = ((wz % CHUNK_W) + CHUNK_W) % CHUNK_W;
+  const idx = (wy * CHUNK_W + lz) * CHUNK_W + lx;
+  chunk.blocks[idx] = blockId;
+  buildChunkMesh(chunk);
+
+  // 跨区块边缘时重建邻近区块
+  if (lx === 0) rebuildChunk(cx - 1, cz);
+  if (lx === CHUNK_W - 1) rebuildChunk(cx + 1, cz);
+  if (lz === 0) rebuildChunk(cx, cz - 1);
+  if (lz === CHUNK_W - 1) rebuildChunk(cx, cz + 1);
+}
+
+function rebuildChunk(cx, cz) {
+  const c = worldChunks.get(chunkKey(cx, cz));
+  if (c) buildChunkMesh(c);
+}
+
+// 隐藏面剔除区块网格生成 (优化渲染性能)
+const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+function buildChunkMesh(chunk) {
+  if (chunk.mesh) {
+    scene.remove(chunk.mesh);
+    if (chunk.mesh.geometry) chunk.mesh.geometry.dispose();
+  }
+
+  const group = new THREE.Group();
+  const instances = {}; // blockId -> matrices
+
+  for (let y = 0; y < CHUNK_H; y++) {
+    for (let z = 0; z < CHUNK_W; z++) {
+      for (let x = 0; x < CHUNK_W; x++) {
+        const idx = (y * CHUNK_W + z) * CHUNK_W + x;
+        const b = chunk.blocks[idx];
+        if (!b) continue;
+
+        const wx = chunk.cx * CHUNK_W + x;
+        const wz = chunk.cz * CHUNK_W + z;
+
+        // 邻面透明检查
+        const top = getBlock(wx, y + 1, wz);
+        const btm = getBlock(wx, y - 1, wz);
+        const right = getBlock(wx + 1, y, wz);
+        const left = getBlock(wx - 1, y, wz);
+        const front = getBlock(wx, y, wz + 1);
+        const back = getBlock(wx, y, wz - 1);
+
+        const exposed = !top || !btm || !right || !left || !front || !back ||
+                        BLOCKS[top]?.transparent || BLOCKS[btm]?.transparent ||
+                        BLOCKS[right]?.transparent || BLOCKS[left]?.transparent ||
+                        BLOCKS[front]?.transparent || BLOCKS[back]?.transparent;
+
+        if (exposed) {
+          if (!instances[b]) instances[b] = [];
+          const mat = new THREE.Matrix4().setPosition(wx + 0.5, y + 0.5, wz + 0.5);
+          instances[b].push(mat);
+        }
+      }
+    }
+  }
+
+  for (const bStr in instances) {
+    const bId = parseInt(bStr);
+    const mats = instances[bId];
+    const materials = getBlockMaterials(bId);
+    if (!materials || mats.length === 0) continue;
+
+    const instMesh = new THREE.InstancedMesh(boxGeo, materials, mats.length);
+    for (let i = 0; i < mats.length; i++) {
+      instMesh.setMatrixAt(i, mats[i]);
+    }
+    instMesh.instanceMatrix.needsUpdate = true;
+    group.add(instMesh);
+  }
+
+  chunk.mesh = group;
+  scene.add(group);
+}
+
+/* ============================================================
+   玩家与控制系统 (第一人称控制, 飞行, 物理碰撞)
+   ============================================================ */
+const player = {
+  x: 8.5, y: 28.0, z: 8.5,
+  vx: 0, vy: 0, vz: 0,
+  pitch: 0, yaw: 0,
+  flying: false,
+  onGround: false,
+  width: 0.6, height: 1.8
+};
+
+const keys = {};
+let isPointerLocked = false;
+
+document.addEventListener('keydown', (e) => {
+  keys[e.code] = true;
+  if (e.code === 'KeyF') {
+    player.flying = !player.flying;
+    player.vy = 0;
+    document.getElementById('stat-fly').textContent = player.flying ? '开启 (按F切换)' : '关闭 (按F切换)';
+    document.getElementById('stat-fly').className = player.flying ? 'gold' : '';
+  }
+  if (e.code === 'KeyT' || (e.code === 'Enter' && !isChatOpen())) {
+    openChat();
+    e.preventDefault();
+  }
+  if (e.code.startsWith('Digit')) {
+    const d = parseInt(e.code.replace('Digit', ''));
+    if (d >= 1 && d <= 9) selectHotbar(d - 1);
+  }
+});
+
+document.addEventListener('keyup', (e) => {
+  keys[e.code] = false;
+});
+
+canvas.addEventListener('click', () => {
+  if (!isPointerLocked && !isChatOpen()) {
+    canvas.requestPointerLock();
+  }
+});
+
+document.addEventListener('pointerlockchange', () => {
+  isPointerLocked = (document.pointerLockElement === canvas);
+});
+
+document.addEventListener('mousemove', (e) => {
+  if (!isPointerLocked) return;
+  const sens = 0.0022;
+  player.yaw -= e.movementX * sens;
+  player.pitch -= e.movementY * sens;
+  player.pitch = Math.max(-Math.PI / 2 + 0.01, Math.min(Math.PI / 2 - 0.01, player.pitch));
+});
+
+// 鼠标滚轮切换快捷栏
+document.addEventListener('wheel', (e) => {
+  if (e.deltaY > 0) {
+    const idx = (HOTBAR_BLOCKS.indexOf(selectedBlockId) + 1) % HOTBAR_BLOCKS.length;
+    selectHotbar(idx);
+  } else if (e.deltaY < 0) {
+    let idx = HOTBAR_BLOCKS.indexOf(selectedBlockId) - 1;
+    if (idx < 0) idx = HOTBAR_BLOCKS.length - 1;
+    selectHotbar(idx);
+  }
+});
+
+// 玩家物理与移动循环
+function updatePlayer(dt) {
+  const speed = player.flying ? 18.0 : 5.0;
+  const sinY = Math.sin(player.yaw);
+  const cosY = Math.cos(player.yaw);
+
+  let forward = 0, strafe = 0;
+  if (keys['KeyW']) forward += 1;
+  if (keys['KeyS']) forward -= 1;
+  if (keys['KeyA']) strafe -= 1;
+  if (keys['KeyD']) strafe += 1;
+
+  const len = Math.hypot(forward, strafe);
+  if (len > 0) {
+    forward /= len;
+    strafe /= len;
+  }
+
+  const dx = (forward * -sinY + strafe * cosY) * speed * dt;
+  const dz = (forward * -cosY + strafe * -sinY) * speed * dt;
+
+  player.x += dx;
+  player.z += dz;
+
+  const px = Math.floor(player.x);
+  const pz = Math.floor(player.z);
+
+  if (player.flying) {
+    if (keys['Space']) player.y += speed * dt;
+    if (keys['ShiftLeft'] || keys['KeyC']) player.y -= speed * dt;
+    player.vy = 0;
+    player.onGround = false;
+  } else {
+    // 重力下落与速度限制
+    player.vy -= 24.0 * dt;
+    if (player.vy < -35.0) player.vy = -35.0;
+    player.y += player.vy * dt;
+
+    // 精确方块表面碰撞检测
+    // 检查玩家脚底所在方块及正下方方块
+    const feetY = player.y;
+    const checkY = Math.floor(feetY - 0.02);
+    const bUnder = getBlock(px, checkY, pz);
+
+    if (bUnder && bUnder !== 12) {
+      const surfaceY = checkY + 1.0;
+      if (player.y <= surfaceY + 0.25 && player.vy <= 0) {
+        player.y = surfaceY;
+        player.vy = 0;
+        player.onGround = true;
+      }
+    } else {
+      player.onGround = false;
+    }
+
+    // 跳跃
+    if (keys['Space'] && player.onGround) {
+      player.vy = 8.5;
+      player.onGround = false;
+    }
+
+    // 掉出世界/深渊防掉落保护
+    if (player.y < 1.0 || isNaN(player.y)) {
+      let groundY = 28.0;
+      for (let y = CHUNK_H - 1; y >= 0; y--) {
+        const b = getBlock(px, y, pz);
+        if (b && b !== 12) {
+          groundY = y + 1.0;
+          break;
+        }
+      }
+      player.y = groundY;
+      player.vy = 0;
+      player.onGround = true;
+    }
+  }
+
+  // 同步相机
+  camera.position.set(player.x, player.y + 1.62, player.z);
+  camera.rotation.order = 'YXZ';
+  camera.rotation.y = player.yaw;
+  camera.rotation.x = player.pitch;
+
+  // 定期同步移动给 C++ 后端
+  sendPlayerMove();
+}
+
+/* ============================================================
+   准星射线与方块破坏/放置
+   ============================================================ */
+let targetHit = null;
+
+function updateRaycast() {
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2(0, 0), camera);
+
+  // 沿视线步进检查方块
+  const step = 0.05, maxDist = 5.5;
+  const origin = camera.position;
+  const dir = ray.ray.direction;
+  targetHit = null;
+
+  for (let dist = 0.2; dist <= maxDist; dist += step) {
+    const px = origin.x + dir.x * dist;
+    const py = origin.y + dir.y * dist;
+    const pz = origin.z + dir.z * dist;
+
+    const bx = Math.floor(px);
+    const by = Math.floor(py);
+    const bz = Math.floor(pz);
+
+    const b = getBlock(bx, by, bz);
+    if (b && b !== 12) {
+      // 找到上一个空气点用于法线检测
+      const prevX = Math.floor(origin.x + dir.x * (dist - step));
+      const prevY = Math.floor(origin.y + dir.y * (dist - step));
+      const prevZ = Math.floor(origin.z + dir.z * (dist - step));
+
+      targetHit = {
+        bx, by, bz,
+        normal: { x: prevX - bx, y: prevY - by, z: prevZ - bz },
+        blockId: b
+      };
+      break;
+    }
+  }
+
+  if (targetHit) {
+    targetOutline.visible = true;
+    targetOutline.position.set(targetHit.bx + 0.5, targetHit.by + 0.5, targetHit.bz + 0.5);
+    document.getElementById('target-block').textContent = BLOCKS[targetHit.blockId]?.name || '未知';
+  } else {
+    targetOutline.visible = false;
+    document.getElementById('target-block').textContent = '无';
+  }
+}
+
+// 鼠标左键破坏，右键放置
+document.addEventListener('mousedown', (e) => {
+  if (!isPointerLocked) return;
+  if (!targetHit) return;
+
+  if (e.button === 0) {
+    // 破坏方块 (左键)
+    const { bx, by, bz } = targetHit;
+    setBlockLocal(bx, by, bz, 0);
+    sendBlockAction('break', bx, by, bz, 0);
+  } else if (e.button === 2) {
+    // 放置方块 (右键)
+    const px = targetHit.bx + targetHit.normal.x;
+    const py = targetHit.by + targetHit.normal.y;
+    const pz = targetHit.bz + targetHit.normal.z;
+
+    // 防止放置在玩家身体里
+    const pDist = Math.hypot(px + 0.5 - player.x, pz + 0.5 - player.z);
+    if (pDist < 0.6 && Math.abs(py - player.y) < 1.8) return;
+
+    setBlockLocal(px, py, pz, selectedBlockId);
+    sendBlockAction('place', px, py, pz, selectedBlockId);
+  }
+});
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+/* ============================================================
+   Hotbar 快捷栏 UI
+   ============================================================ */
+function initHotbar() {
+  const container = document.getElementById('hotbar-container');
+  container.innerHTML = '';
+  HOTBAR_BLOCKS.forEach((bId, idx) => {
+    const def = BLOCKS[bId];
+    const slot = document.createElement('div');
+    slot.className = 'hotbar-slot' + (bId === selectedBlockId ? ' active' : '');
+    slot.title = def.name;
+    const iconSrc = def.top || def.side || def.all || def.front;
+    slot.innerHTML = `<img src="${iconSrc}" alt="${def.name}"><div class="num">${idx + 1}</div>`;
+    slot.onclick = () => selectHotbar(idx);
+    container.appendChild(slot);
+  });
+}
+
+function selectHotbar(idx) {
+  selectedBlockId = HOTBAR_BLOCKS[idx];
+  document.querySelectorAll('.hotbar-slot').forEach((s, i) => {
+    s.classList.toggle('active', i === idx);
+  });
+}
+
+/* ============================================================
+   WebSocket 通信与 C++ 后端交互 (支持 26.2 服务器与本地沙盒)
+   ============================================================ */
+let ws = null;
+let lastMoveSend = 0;
+
+function initWebSocket() {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const url = `${proto}//${window.location.host}/ws`;
+  ws = new WebSocket(url);
+
+  ws.onopen = () => {
+    console.log('[WebSocket] 已连接到 C++ 后端');
+    // 请求出生点周边区块
+    for (let cx = -2; cx <= 2; cx++) {
+      for (let cz = -2; cz <= 2; cz++) {
+        ws.send(JSON.stringify({ type: 'get_chunk', cx, cz }));
+      }
+    }
+  };
+
+  ws.onmessage = (e) => {
+    try {
+      const data = JSON.parse(e.data);
+      handleServerMessage(data);
+    } catch(err) {
+      console.error('WS 解析错误:', err);
+    }
+  };
+
+  ws.onclose = () => {
+    console.warn('[WebSocket] 连接断开，3秒后重连...');
+    setTimeout(initWebSocket, 3000);
+  };
+}
+
+function handleServerMessage(data) {
+  switch(data.type) {
+    case 'ready':
+      addChatMessage('[System]', data.message, true);
+      break;
+
+    case 'chunk_data':
+      // 解压 RLE 区块数据并重建网格
+      loadChunkFromRLE(data.cx, data.cz, data.blocks);
+      break;
+
+    case 'block_update':
+      setBlockLocal(data.x, data.y, data.z, data.block);
+      break;
+
+    case 'server_status':
+      handleServerStatus(data);
+      break;
+
+    case 'chat':
+      addChatMessage(data.sender, data.text);
+      break;
+
+    case 'player_spawn':
+      player.x = data.x;
+      player.y = data.y;
+      player.z = data.z;
+      player.yaw = data.yaw || 0;
+      player.pitch = data.pitch || 0;
+      addChatMessage('[System]', `玩家生成于坐标: (${data.x.toFixed(1)}, ${data.y.toFixed(1)}, ${data.z.toFixed(1)})`, true);
+      break;
+  }
+}
+
+function loadChunkFromRLE(cx, cz, rleBlocks) {
+  const blocks = new Uint8Array(CHUNK_W * CHUNK_H * CHUNK_W);
+  let idx = 0;
+  for (const [bId, count] of rleBlocks) {
+    for (let i = 0; i < count && idx < blocks.length; i++) {
+      blocks[idx++] = bId;
+    }
+  }
+  const chunk = { cx, cz, blocks, mesh: null };
+  worldChunks.set(chunkKey(cx, cz), chunk);
+  buildChunkMesh(chunk);
+
+  // 如果是出生点所在区块 (0,0)，自动将玩家平稳放置在地面最高处
+  if (cx === 0 && cz === 0) {
+    const px = Math.floor(player.x);
+    const pz = Math.floor(player.z);
+    for (let y = CHUNK_H - 1; y >= 0; y--) {
+      const b = getBlock(px, y, pz);
+      if (b && b !== 12) {
+        player.y = y + 1.0;
+        player.vy = 0;
+        player.onGround = true;
+        break;
+      }
+    }
+  }
+}
+
+function handleServerStatus(data) {
+  const overlay = document.getElementById('conn-overlay');
+  const msgEl = document.getElementById('conn-msg');
+  overlay.classList.remove('hidden');
+  msgEl.textContent = data.message;
+
+  if (data.state === 'in_game') {
+    document.getElementById('stat-mode').textContent = '26.2 服务器在线联机';
+    document.getElementById('stat-mode').className = 'blue';
+    setTimeout(() => overlay.classList.add('hidden'), 2500);
+  } else if (data.state === 'disconnected') {
+    document.getElementById('stat-mode').textContent = '单机沙盒模式';
+    document.getElementById('stat-mode').className = 'gold';
+    setTimeout(() => overlay.classList.add('hidden'), 3500);
+  }
+  addChatMessage('[Server]', data.message, true);
+}
+
+function sendPlayerMove() {
+  const now = performance.now();
+  if (now - lastMoveSend < 50) return; // 20 TPS
+  lastMoveSend = now;
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({
+      type: 'move',
+      x: player.x, y: player.y, z: player.z,
+      yaw: player.yaw, pitch: player.pitch,
+      onGround: player.onGround
+    }));
+  }
+}
+
+function sendBlockAction(action, x, y, z, block) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'block_action', action, x, y, z, block }));
+  }
+}
+
+/* ============================================================
+   聊天与指令输入
+   ============================================================ */
+function isChatOpen() {
+  return document.getElementById('chat-input-bar').style.display === 'block';
+}
+
+function openChat() {
+  if (document.exitPointerLock) document.exitPointerLock();
+  const bar = document.getElementById('chat-input-bar');
+  const input = document.getElementById('chat-input');
+  bar.style.display = 'block';
+  input.value = '';
+  input.focus();
+}
+
+function closeChat() {
+  const bar = document.getElementById('chat-input-bar');
+  bar.style.display = 'none';
+  document.getElementById('chat-input').blur();
+}
+
+document.getElementById('chat-input').addEventListener('keydown', (e) => {
+  if (e.code === 'Enter') {
+    const text = e.target.value.trim();
+    if (text) {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'chat', text }));
+      }
+    }
+    closeChat();
+    canvas.requestPointerLock();
+  } else if (e.code === 'Escape') {
+    closeChat();
+  }
+});
+
+function addChatMessage(sender, text, isSystem = false) {
+  const msgs = document.getElementById('chat-messages');
+  const div = document.createElement('div');
+  div.className = 'chat-msg' + (isSystem ? ' system' : '');
+  div.innerHTML = `<span class="sender">${sender}:</span> <span>${text}</span>`;
+  msgs.appendChild(div);
+  msgs.scrollTop = msgs.scrollHeight;
+  while (msgs.children.length > 25) msgs.removeChild(msgs.firstChild);
+}
+
+/* ============================================================
+   服务器列表与 Ping 模块
+   ============================================================ */
+async function loadSavedServers() {
+  const listEl = document.getElementById('saved-servers-list');
+  try {
+    const resp = await fetch('/api/servers');
+    const servers = await resp.json();
+    if (!servers || servers.length === 0) {
+      listEl.innerHTML = '<div style="color:#888; font-size:12px; padding:6px;">没有从 servers.dat 找到服务器</div>';
+      return;
+    }
+    listEl.innerHTML = '';
+    let autoSelectedLan = false;
+    servers.forEach((srv) => {
+      const isLan = srv.ip.startsWith('127.0.0.1');
+      const item = document.createElement('div');
+      item.className = 'server-item' + (isLan ? ' lan-active' : '');
+      if (isLan) {
+        item.style.borderColor = '#55FF55';
+        item.style.background = 'rgba(40,80,40,0.35)';
+      }
+      item.innerHTML = `
+        <div class="server-info">
+          <div class="server-name">${srv.name} ${isLan ? '<span style="color:#55FF55; font-size:11px;">[局域网活跃]</span>' : ''}</div>
+          <div class="server-ip">${srv.ip}</div>
+          <div class="server-status" id="srv-stat-${srv.name.replace(/[^a-zA-Z0-9]/g, '_')}">点击右侧测试状态</div>
+        </div>
+        <div class="server-actions">
+          <button class="btn btn-ping" data-ip="${srv.ip}">Ping</button>
+          <button class="btn btn-select" data-ip="${srv.ip}">选择</button>
+        </div>
+      `;
+
+      item.querySelector('.btn-select').onclick = () => {
+        const parts = srv.ip.split(':');
+        document.getElementById('input-host').value = parts[0];
+        document.getElementById('input-port').value = parts[1] || 25565;
+      };
+
+      item.querySelector('.btn-ping').onclick = async (ev) => {
+        const btn = ev.target;
+        btn.textContent = '...';
+        const parts = srv.ip.split(':');
+        const host = parts[0];
+        const port = parts[1] || 25565;
+        const statId = `srv-stat-${srv.name.replace(/[^a-zA-Z0-9]/g, '_')}`;
+        const statEl = document.getElementById(statId);
+        try {
+          const res = await (await fetch(`/api/ping?host=${encodeURIComponent(host)}&port=${port}`)).json();
+          btn.textContent = 'Ping';
+          if (res.online) {
+            statEl.className = 'server-status online';
+            statEl.innerHTML = `🟢 在线 · 延迟: <b>${res.latencyMs}ms</b> · 人数: ${res.playersOnline}/${res.playersMax} · 版本: <b>${res.version || '26.2'}</b>`;
+          } else {
+            statEl.className = 'server-status';
+            statEl.textContent = '🔴 离线或无法连通: ' + (res.error || '超时');
+          }
+        } catch(e) {
+          btn.textContent = 'Ping';
+          statEl.textContent = 'Ping 异常';
+        }
+      };
+
+      listEl.appendChild(item);
+
+      // 若为局域网活跃服务器，自动选中并测试
+      if (isLan && !autoSelectedLan) {
+        autoSelectedLan = true;
+        const parts = srv.ip.split(':');
+        document.getElementById('input-host').value = parts[0];
+        document.getElementById('input-port').value = parts[1] || 25525;
+        setTimeout(() => item.querySelector('.btn-ping').click(), 200);
+      }
+    });
+
+    // 若无局域网服务器，默认高亮测试 3c3u.org
+    if (!autoSelectedLan) {
+      const p3c3u = listEl.querySelector('.btn-ping[data-ip="3c3u.org"]');
+      if (p3c3u) setTimeout(() => p3c3u.click(), 500);
+    }
+
+  } catch(e) {
+    listEl.innerHTML = '<div style="color:#f66; font-size:12px;">加载 servers.dat 失败: ' + e + '</div>';
+  }
+}
+
+// 模态框事件绑定
+document.getElementById('btn-server-modal').onclick = () => {
+  document.getElementById('modal-server').classList.remove('hidden');
+  loadSavedServers();
+};
+
+document.getElementById('btn-local-world').onclick = () => {
+  document.getElementById('modal-server').classList.add('hidden');
+  addChatMessage('[System]', '已进入单机沙盒探索模式！可自由破坏和建造。', true);
+  canvas.requestPointerLock();
+};
+
+document.getElementById('btn-ping-target').onclick = async () => {
+  const host = document.getElementById('input-host').value.trim();
+  const port = document.getElementById('input-port').value.trim() || 25565;
+  const btn = document.getElementById('btn-ping-target');
+  btn.textContent = '测试中...';
+  try {
+    const res = await (await fetch(`/api/ping?host=${encodeURIComponent(host)}&port=${port}`)).json();
+    btn.textContent = '测试 Ping';
+    if (res.online) {
+      alert(`✅ 服务器在线！\n版本: ${res.version} (协议: ${res.protocol})\n延迟: ${res.latencyMs}ms\n在线玩家: ${res.playersOnline}/${res.playersMax}\nMOTD: ${res.motd}`);
+    } else {
+      alert(`❌ 连接失败: ${res.error}`);
+    }
+  } catch(e) {
+    btn.textContent = '测试 Ping';
+    alert('请求失败: ' + e);
+  }
+};
+
+document.getElementById('btn-join-server').onclick = () => {
+  const host = document.getElementById('input-host').value.trim();
+  const port = parseInt(document.getElementById('input-port').value.trim()) || 25565;
+  const username = document.getElementById('input-username').value.trim() || 'WebGuest';
+
+  if (!host) { alert('请输入服务器地址！'); return; }
+
+  document.getElementById('modal-server').classList.add('hidden');
+  document.getElementById('conn-overlay').classList.remove('hidden');
+  document.getElementById('conn-msg').textContent = `正在连接 26.2 服务器 ${host}:${port} ...`;
+
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'join_server', host, port, username }));
+  }
+  canvas.requestPointerLock();
+};
+
+document.getElementById('btn-cancel-conn').onclick = () => {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'disconnect' }));
+  }
+  document.getElementById('conn-overlay').classList.add('hidden');
+};
+
+document.getElementById('btn-reset-pos').onclick = () => {
+  player.x = 8.5; player.z = 8.5;
+  let groundY = 28.0;
+  for (let y = CHUNK_H - 1; y >= 0; y--) {
+    const b = getBlock(8, y, 8);
+    if (b && b !== 12) {
+      groundY = y + 1.0;
+      break;
+    }
+  }
+  player.y = groundY;
+  player.vy = 0;
+  player.onGround = true;
+};
+
+/* ============================================================
+   主渲染动画循环
+   ============================================================ */
+let lastTime = performance.now();
+let frameCount = 0, lastFpsTime = performance.now();
+
+function animate() {
+  requestAnimationFrame(animate);
+
+  const now = performance.now();
+  const dt = Math.min((now - lastTime) / 1000, 0.1);
+  lastTime = now;
+
+  // FPS 计数
+  frameCount++;
+  if (now - lastFpsTime >= 1000) {
+    document.getElementById('stat-fps').textContent = frameCount;
+    frameCount = 0;
+    lastFpsTime = now;
+  }
+
+  // 更新物理与视线
+  updatePlayer(dt);
+  updateRaycast();
+
+  // 更新 HUD 坐标
+  document.getElementById('pos-x').textContent = player.x.toFixed(1);
+  document.getElementById('pos-y').textContent = player.y.toFixed(1);
+  document.getElementById('pos-z').textContent = player.z.toFixed(1);
+
+  renderer.render(scene, camera);
+}
+
+// 窗口尺寸自适应
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// 初始化启动
+initHotbar();
+initWebSocket();
+loadSavedServers();
+animate();
+
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,77 @@
+# Secrets, credentials & local configs
+mc_client.ini
+servers_native.txt
+servers.dat
+servers.dat_old
+meteor_config.txt
+options.txt
+options_native.txt
+args.txt
+version.json
+26.2.json
+
+# Logs, screenshots, dumps & telemetry
+*.log
+*.bmp
+*.png
+*.jpg
+*.jpeg
+*.csv
+game_protocols.txt
+grim_paths.txt
+baritone_area.txt
+gen_log.txt
+
+# Binaries, archives, jars & compiled artifacts
+*.exe
+*.apk
+*.apk.idsig
+*.dll
+*.so
+*.a
+*.o
+*.obj
+*.lib
+*.class
+*.jar
+*.zip
+*.pdb
+*.pyc
+__pycache__/
+
+# Root decompiled / scratch files
+/*.java
+/*.py
+/test_ent_cpp.cpp
+
+# Runtime / downloaded / extracted directories
+/26.2-natives/
+/downloads/
+/extracted_textures/
+/grim-test/
+/logs/
+/PCL/
+/resourcepacks/
+/saves/
+/worlds/
+
+# mc_native build outputs, scratch lab, nested upstream clone & extracted Mojang binary assets
+/mc_native/build/
+/mc_native/build_android/
+/mc_native/build_linux/
+/mc_native/lab/
+/mc_native/assets_pack.bin
+/mc_native/assets_pack.o
+/mc_native/src.zip
+/mc_native/third_party/pumpkin/
+/mc_native/data/
+/mc_native/assets/
+
+# mc_web extracted textures
+/mc_web/static/textures/
+
+# Android Gradle local outputs / caches
+/mc_native/android/.gradle/
+/mc_native/android/build/
+/mc_native/android/app/build/
+/mc_native/android/local.properties

@@ -1,0 +1,21 @@
+[package]
+name = "pumpkin-embed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "pumpkin_embed"
+crate-type = ["staticlib"]
+
+[dependencies]
+pumpkin = { path = "../pumpkin" }
+pumpkin-config.workspace = true
+pumpkin-util.workspace = true
+pumpkin-world = { path = "../pumpkin-world" }
+pumpkin-data = { path = "../pumpkin-data" }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+rayon.workspace = true
+rustls.workspace = true
