@@ -34,6 +34,7 @@ struct AltoContext {
     std::deque<AltoClickOp> click_queue;
     int click_cd = 0;
     int click_settle_ticks = 0;
+    int hotbar_swap_wait_ticks = 0;
 
     bool place_aim_ready = false;
     int place_aim_x = 0, place_aim_y = 0, place_aim_z = 0;
@@ -67,9 +68,9 @@ struct AltoContext {
     bool walk_toward(double tx, double tz, bool sprint, bool allow_jump);
     bool navigate_baritone_to(int bx, int by, int bz, bool has_y, bool allow_break = false);
     bool navigate_near_block(int bx, int by, int bz, bool allow_break_if_blocked = true);
-    bool try_aimed_place(int px, int py, int pz, int slot_hint);
-    bool find_open_spot_near(int& ox, int& oy, int& oz);
-    bool find_nearby_block(const std::string& name, int r, int& ox, int& oy, int& oz);
+    bool try_aimed_place(int px, int py, int pz, int slot_hint, bool optimistic_world_set = true);
+    bool find_open_spot_near(int& ox, int& oy, int& oz, const std::set<std::tuple<int, int, int>>* skip = nullptr);
+    bool find_nearby_block(const std::string& name, int r, int& ox, int& oy, int& oz, const std::set<std::tuple<int, int, int>>* skip = nullptr);
 
     // Inventory & catalogue helpers
     static int item_id_of(const std::string& name);

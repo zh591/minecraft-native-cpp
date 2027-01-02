@@ -48,6 +48,33 @@ index 0343ef5..e94c6ee 100644
  
  [profile.bench]
  debug = true
+diff --git a/crates/pumpkin-inventory/src/screen_handler.rs b/crates/pumpkin-inventory/src/screen_handler.rs
+index 7cef97f..310afc9 100644
+--- a/crates/pumpkin-inventory/src/screen_handler.rs
++++ b/crates/pumpkin-inventory/src/screen_handler.rs
+@@ -1175,6 +1175,22 @@ pub trait ScreenHandler: Send + Sync {
+                             .set_stack(button as usize, ItemStack::EMPTY.clone());
+                         source_slot.set_stack(button_stack);
+                     }
++                } else if source_slot.can_take_items(player) && source_slot.can_insert(&button_stack) {
++                    let max_count = source_slot.get_max_item_count_for_stack(&button_stack);
++                    if button_stack.item_count > max_count {
++                        source_slot.set_stack(button_stack.split(max_count));
++                        source_slot.on_take_item(player, &source_stack);
++                        offer_or_drop_stack(player, source_stack);
++                        player
++                            .get_inventory()
++                            .set_stack(button as usize, button_stack);
++                    } else {
++                        player
++                            .get_inventory()
++                            .set_stack(button as usize, source_stack.clone());
++                        source_slot.set_stack(button_stack);
++                        source_slot.on_take_item(player, &source_stack);
++                    }
+                 }
+             }
+         }
 diff --git a/crates/pumpkin/src/block/mod.rs b/crates/pumpkin/src/block/mod.rs
 index baf304d..9bffd3f 100644
 --- a/crates/pumpkin/src/block/mod.rs

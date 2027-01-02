@@ -335,6 +335,52 @@ void active_inv_slice(const SlotItem*& slots, int& lo, int& hi) {
     }
 }
 
+int choose_interact_face(int bx, int by, int bz, float& cx, float& cy, float& cz) {
+    RaycastResult ray = g_player.raycast(g_world, g_blockdata, 4.5);
+    if (ray.hit && ray.bx == bx && ray.by == by && ray.bz == bz) {
+        cx = std::clamp(ray.hit_x - (float)bx, 0.05f, 0.95f);
+        cy = std::clamp(ray.hit_y - (float)by, 0.05f, 0.95f);
+        cz = std::clamp(ray.hit_z - (float)bz, 0.05f, 0.95f);
+        return ray.face;
+    }
+    double ex = g_player.x - ((double)bx + 0.5);
+    double ey = (g_player.y + g_player.eye_height) - ((double)by + 0.5);
+    double ez = g_player.z - ((double)bz + 0.5);
+    int best_face = -1;
+    double best_dot = -1e18;
+    for (int f = 0; f < 6; f++) {
+        int dx = 0, dy = 0, dz = 0;
+        ChunkMesher::get_dir_delta(f, dx, dy, dz);
+        if (!is_block_passable_for_place(bx + dx, by + dy, bz + dz)) continue;
+        double dot = ex * (double)dx + ey * (double)dy + ez * (double)dz;
+        if (dot > best_dot) {
+            best_dot = dot;
+            best_face = f;
+        }
+    }
+    if (best_face >= 0) {
+        int dx = 0, dy = 0, dz = 0;
+        ChunkMesher::get_dir_delta(best_face, dx, dy, dz);
+        cx = std::clamp(0.5f + 0.5f * (float)dx, 0.0f, 1.0f);
+        cy = std::clamp(0.5f + 0.5f * (float)dy, 0.0f, 1.0f);
+        cz = std::clamp(0.5f + 0.5f * (float)dz, 0.0f, 1.0f);
+        return best_face;
+    }
+    cx = 0.5f; cy = 1.0f; cz = 0.5f;
+    return 1;
+}
+
+bool is_hotbar_keep_item(const std::string& n, int id) {
+    if (n.empty()) return false;
+    if (ends_with(n, "_pickaxe") || ends_with(n, "_sword") || ends_with(n, "_axe") ||
+        ends_with(n, "_shovel") || ends_with(n, "_hoe") || n == "bow" || n == "crossbow" ||
+        n == "shield" || n == "trident" || n == "mace" || n == "water_bucket") {
+        return true;
+    }
+    if (id > 0 && is_food_item(id)) return true;
+    return false;
+}
+
 } // namespace
 
 // ============================================================================
@@ -346,6 +392,7 @@ void AltoContext::reset_all() {
     click_queue.clear();
     click_cd = 0;
     click_settle_ticks = 0;
+    hotbar_swap_wait_ticks = 0;
     place_aim_ready = false;
     has_placed_table = false;
     has_placed_furnace = false;
@@ -430,7 +477,7 @@ int AltoContext::count_item_key(const std::string& key) const {
 }
 
 int AltoContext::pull_to_hotbar(const std::function<bool(const std::string&, int)>& pred) {
-    int inv_s = -1, dst_hb = 7;
+    int inv_s = -1, dst_hb = -1;
     std::lock_guard<std::mutex> l(g_client.slotsMtx);
     int cur_s = g_player.selected_slot;
     if (cur_s >= 0 && cur_s < 9) {
@@ -442,6 +489,7 @@ int AltoContext::pull_to_hotbar(const std::function<bool(const std::string&, int
         if (it.id > 0 && it.count > 0 && pred(item_name_of(it.id), it.count)) return s;
     }
     if (g_client.open_container_id.load() != 0) return -1;
+    if (g_client.carried_item.id > 0 && g_client.carried_item.count > 0) return -1;
     for (int s = 9; s <= 35; s++) {
         const SlotItem& it = g_client.player_slots[s];
         if (it.id > 0 && it.count > 0 && pred(item_name_of(it.id), it.count)) {
@@ -456,13 +504,38 @@ int AltoContext::pull_to_hotbar(const std::function<bool(const std::string&, int
             break;
         }
     }
+    if (dst_hb < 0) {
+        static const int kPreferOrder[9] = {7, 6, 5, 4, 3, 2, 1, 0, 8};
+        for (int s : kPreferOrder) {
+            const SlotItem& it = g_client.player_slots[36 + s];
+            if (!is_hotbar_keep_item(item_name_of(it.id), it.id)) {
+                dst_hb = s;
+                break;
+            }
+        }
+        if (dst_hb < 0) dst_hb = 7;
+    }
+    int to_slot = 36 + dst_hb;
+    SlotItem src = g_client.player_slots[inv_s];
+    SlotItem dst = g_client.player_slots[to_slot];
     int stateId = g_client.player_state_id.load();
-    std::swap(g_client.player_slots[inv_s], g_client.player_slots[36 + dst_hb]);
-    std::vector<std::pair<short, SlotItem>> changed = {
-        {(short)inv_s, g_client.player_slots[inv_s]},
-        {(short)(36 + dst_hb), g_client.player_slots[36 + dst_hb]}
-    };
-    g_client.send_container_click(0, stateId, inv_s, dst_hb, 2, {0, 0}, changed);
+    // Use 3 standard Pickup clicks (mode=0) instead of Swap (mode=2) so servers without full non-empty Swap work cleanly
+    g_client.player_slots[inv_s] = {0, 0};
+    g_client.carried_item = src;
+    g_client.send_container_click(0, stateId, inv_s, 0, 0, src, {{(short)inv_s, {0, 0}}});
+
+    g_client.player_slots[to_slot] = src;
+    g_client.carried_item = dst;
+    g_client.send_container_click(0, stateId, to_slot, 0, 0, dst, {{(short)to_slot, src}});
+
+    if (dst.id > 0 && dst.count > 0) {
+        g_client.player_slots[inv_s] = dst;
+        g_client.carried_item = {0, 0};
+        g_client.send_container_click(0, stateId, inv_s, 0, 0, {0, 0}, {{(short)inv_s, dst}});
+    }
+    g_client.carried_version++;
+    g_client.flush_out();
+    hotbar_swap_wait_ticks = 2;
     return dst_hb;
 }
 
@@ -685,7 +758,7 @@ bool AltoContext::navigate_near_block(int bx, int by, int bz, bool allow_break_i
     return navigate_baritone_to(bx, by, bz, true, allow_break_if_blocked);
 }
 
-bool AltoContext::try_aimed_place(int px, int py, int pz, int slot_hint) {
+bool AltoContext::try_aimed_place(int px, int py, int pz, int slot_hint, bool optimistic_world_set) {
     if (slot_hint < 0 || slot_hint >= 9) return false;
     if (!is_block_passable_for_place(px, py, pz)) {
         place_aim_ready = false;
@@ -720,10 +793,19 @@ bool AltoContext::try_aimed_place(int px, int py, int pz, int slot_hint) {
         break;
     }
     if (best_face < 0) return false;
-    if (Player::is_interactable_block(g_blockdata, g_world.get(best_nx, best_ny, best_nz)) && ksh) {
+    bool sup_interactable = Player::is_interactable_block(g_blockdata, g_world.get(best_nx, best_ny, best_nz));
+    if (sup_interactable && ksh) {
         *ksh = true;
     }
     bool aimed = aim_at(best_cx, best_cy, best_cz, 1.5f);
+    if (hotbar_swap_wait_ticks > 0) {
+        hotbar_swap_wait_ticks--;
+        if (aimed) {
+            place_aim_ready = true;
+            place_aim_x = px; place_aim_y = py; place_aim_z = pz;
+        }
+        return false;
+    }
     if (!place_aim_ready || place_aim_x != px || place_aim_y != py || place_aim_z != pz) {
         if (aimed) {
             place_aim_ready = true;
@@ -737,20 +819,25 @@ bool AltoContext::try_aimed_place(int px, int py, int pz, int slot_hint) {
         const SlotItem& it = g_client.player_slots[36 + slot_hint];
         if (it.id > 0 && it.id < (int)g_item_to_state.size()) place_st = g_item_to_state[it.id];
     }
+    if (place_st == 0) {
+        place_aim_ready = false;
+        return false;
+    }
     int dx = 0, dy = 0, dz = 0;
     ChunkMesher::get_dir_delta(best_face, dx, dy, dz);
     float fcx = std::clamp(0.5f + 0.5f * (float)dx, 0.0f, 1.0f);
     float fcy = std::clamp(0.5f + 0.5f * (float)dy, 0.0f, 1.0f);
     float fcz = std::clamp(0.5f + 0.5f * (float)dz, 0.0f, 1.0f);
+    if (sup_interactable && ksh) *ksh = true;
     g_client.send_place(best_nx, best_ny, best_nz, best_face, fcx, fcy, fcz);
     g_client.send_swing();
     g_hand_swing = 0.001f;
-    if (place_st > 0) g_world.set(px, py, pz, place_st);
+    if (optimistic_world_set && place_st > 0) g_world.set(px, py, pz, place_st);
     place_aim_ready = false;
     return true;
 }
 
-bool AltoContext::find_open_spot_near(int& ox, int& oy, int& oz) {
+bool AltoContext::find_open_spot_near(int& ox, int& oy, int& oz, const std::set<std::tuple<int, int, int>>* skip) {
     int bx = (int)std::floor(g_player.x), by = (int)std::floor(g_player.y + 0.15), bz = (int)std::floor(g_player.z);
     int min_bx = (int)std::floor(g_player.x - g_player.width * 0.5 - 0.05);
     int max_bx = (int)std::floor(g_player.x + g_player.width * 0.5 + 0.05);
@@ -763,6 +850,7 @@ bool AltoContext::find_open_spot_near(int& ox, int& oy, int& oz) {
     for (int i = 0; i < 12; i++) {
         for (int dy : dys) {
             int tx = bx + offs[i][0], ty = by + dy, tz = bz + offs[i][1];
+            if (skip && skip->count({tx, ty, tz})) continue;
             if (tx >= min_bx && tx <= max_bx && ty >= min_by && ty <= max_by && tz >= min_bz && tz <= max_bz) continue;
             double dx = (double)tx + 0.5 - g_player.x;
             double ddy = (double)ty + 0.5 - (g_player.y + g_player.eye_height);
@@ -779,18 +867,20 @@ bool AltoContext::find_open_spot_near(int& ox, int& oy, int& oz) {
     return false;
 }
 
-bool AltoContext::find_nearby_block(const std::string& name, int r, int& ox, int& oy, int& oz) {
+bool AltoContext::find_nearby_block(const std::string& name, int r, int& ox, int& oy, int& oz, const std::set<std::tuple<int, int, int>>* skip) {
     int bx = (int)std::floor(g_player.x), by = (int)std::floor(g_player.y + 0.15), bz = (int)std::floor(g_player.z);
     double best_d = 1e9;
     bool found = false;
     for (int dy = -4; dy <= 10; dy++) {
         for (int dx = -r; dx <= r; dx++) {
             for (int dz = -r; dz <= r; dz++) {
-                const std::string* pn = g_blockdata.name_of(g_world.get(bx + dx, by + dy, bz + dz));
+                int tx = bx + dx, ty = by + dy, tz = bz + dz;
+                if (skip && skip->count({tx, ty, tz})) continue;
+                const std::string* pn = g_blockdata.name_of(g_world.get(tx, ty, tz));
                 if (pn && *pn == name) {
                     double d = std::hypot((double)dx, (double)dz) + std::abs(dy) * 0.5;
                     if (d < best_d) {
-                        best_d = d; ox = bx + dx; oy = by + dy; oz = bz + dz; found = true;
+                        best_d = d; ox = tx; oy = ty; oz = tz; found = true;
                     }
                 }
             }
@@ -912,6 +1002,16 @@ bool AltoContext::step_click_queue() {
             carried = tmp;
             changed.push_back({(short)op.slot, target});
         }
+    } else if (op.mode == 4) {
+        if (target.id > 0 && target.count > 0) {
+            if (op.button == 1) {
+                target = {0, 0};
+            } else {
+                target.count--;
+                if (target.count <= 0) target = {0, 0};
+            }
+            changed.push_back({(short)op.slot, target});
+        }
     }
     if (cid > 0) g_client.sync_open_container_to_player_locked();
     g_client.send_container_click(cid, stateId, op.slot, op.button, op.mode, carried, changed);
@@ -982,6 +1082,44 @@ int find_empty_inv_slot(const SlotsContainer& slots, int inv_lo, int inv_hi, int
     return -1;
 }
 
+template <typename SlotsContainer>
+int find_junk_drop_slot(const SlotsContainer& slots, int inv_lo, int inv_hi, const altoclef_cat::Entry* entry) {
+    auto needed_by_recipe = [&](const std::string& nm) -> bool {
+        if (nm == entry->name || AltoContext::matches_key(nm, entry->name)) return true;
+        for (int gi = 0; gi < 9; gi++) {
+            const std::string& rk = entry->recipe_slots[gi];
+            if (!rk.empty() && AltoContext::matches_key(nm, rk)) return true;
+        }
+        return false;
+    };
+    int cobble_total = 0;
+    for (int s = inv_lo; s <= inv_hi && s < (int)slots.size(); s++) {
+        if (slots[s].id > 0 && slots[s].count > 0 && AltoContext::item_name_of(slots[s].id) == "cobblestone") {
+            cobble_total += slots[s].count;
+        }
+    }
+    static const char* kJunk[] = {
+        "wheat_seeds", "rotten_flesh", "poisonous_potato", "dirt", "gravel",
+        "andesite", "diorite", "granite", "tuff", "netherrack"
+    };
+    for (const char* jn : kJunk) {
+        if (needed_by_recipe(jn)) continue;
+        for (int s = inv_lo; s <= inv_hi && s < (int)slots.size(); s++) {
+            if (slots[s].id > 0 && slots[s].count > 0 && AltoContext::item_name_of(slots[s].id) == jn) {
+                return s;
+            }
+        }
+    }
+    if (cobble_total > 24 && !needed_by_recipe("cobblestone")) {
+        for (int s = inv_lo; s <= inv_hi && s < (int)slots.size(); s++) {
+            if (slots[s].id > 0 && slots[s].count > 0 && AltoContext::item_name_of(slots[s].id) == "cobblestone") {
+                return s;
+            }
+        }
+    }
+    return -1;
+}
+
 bool queue_grid_recipe(AltoContext& ctx, int cid, const altoclef_cat::Entry* entry) {
     std::lock_guard<std::mutex> l(g_client.slotsMtx);
     int inv_lo = (cid == 0) ? 9 : 10;
@@ -995,7 +1133,17 @@ bool queue_grid_recipe(AltoContext& ctx, int cid, const altoclef_cat::Entry* ent
         int es = (cid == 0)
             ? find_empty_inv_slot(g_client.player_slots, inv_lo, inv_hi, g_client.carried_item.id, g_client.carried_item.count)
             : find_empty_inv_slot(g_client.open_container_slots, inv_lo, inv_hi, g_client.carried_item.id, g_client.carried_item.count);
-        if (es < inv_lo) return false;
+        if (es < inv_lo) {
+            int js = (cid == 0)
+                ? find_junk_drop_slot(g_client.player_slots, inv_lo, inv_hi, entry)
+                : find_junk_drop_slot(g_client.open_container_slots, inv_lo, inv_hi, entry);
+            if (js >= inv_lo) {
+                ctx.click_queue.clear();
+                ctx.click_queue.push_back({cid, js, 1, 4, false});
+                return true;
+            }
+            return false;
+        }
         ctx.click_queue.clear();
         ctx.click_queue.push_back({cid, es, 0, 0, false});
         return true;
@@ -1006,7 +1154,17 @@ bool queue_grid_recipe(AltoContext& ctx, int cid, const altoclef_cat::Entry* ent
             int es = (cid == 0)
                 ? find_empty_inv_slot(g_client.player_slots, inv_lo, inv_hi, slots[gs].id, slots[gs].count)
                 : find_empty_inv_slot(g_client.open_container_slots, inv_lo, inv_hi, slots[gs].id, slots[gs].count);
-            if (es < inv_lo) return false;
+            if (es < inv_lo) {
+                int js = (cid == 0)
+                    ? find_junk_drop_slot(g_client.player_slots, inv_lo, inv_hi, entry)
+                    : find_junk_drop_slot(g_client.open_container_slots, inv_lo, inv_hi, entry);
+                if (js >= inv_lo) {
+                    ctx.click_queue.clear();
+                    ctx.click_queue.push_back({cid, js, 1, 4, false});
+                    return true;
+                }
+                return false;
+            }
             ctx.click_queue.clear();
             ctx.click_queue.push_back({cid, gs, 0, 0, false});
             ctx.click_queue.push_back({cid, es, 0, 0, false});
@@ -1070,7 +1228,14 @@ bool queue_grid_recipe(AltoContext& ctx, int cid, const altoclef_cat::Entry* ent
         }
     }
     if (dst < inv_lo) {
+        int js = (cid == 0)
+            ? find_junk_drop_slot(g_client.player_slots, inv_lo, inv_hi, entry)
+            : find_junk_drop_slot(g_client.open_container_slots, inv_lo, inv_hi, entry);
         ctx.click_queue.clear();
+        if (js >= inv_lo) {
+            ctx.click_queue.push_back({cid, js, 1, 4, false});
+            return true;
+        }
         return false;
     }
     ctx.click_queue.push_back({cid, 0, 0, 0, true});
@@ -1879,6 +2044,10 @@ protected:
         wait_ticks_ = 0;
         break_ticks_ = 0;
         open_attempts_ = 0;
+        place_wait_ticks_ = 0;
+        place_fails_ = 0;
+        bad_blocks_.clear();
+        bad_place_spots_.clear();
         seen_fail_seq_ = g_baritone.fail_seq;
         ignore_existing_table_ = false;
     }
@@ -1972,13 +2141,48 @@ protected:
         }
 
         // Step 2: ensure a crafting_table is placed nearby (or craft one)
+        if (place_wait_ticks_ > 0) {
+            const std::string* pn = g_blockdata.name_of(g_world.get(tbl_x_, tbl_y_, tbl_z_));
+            if (pn && *pn == "crafting_table") {
+                place_wait_ticks_ = 0;
+                placed_here_ = true;
+                place_fails_ = 0;
+                ignore_existing_table_ = false;
+                ctx.has_placed_table = true;
+                ctx.table_x = tbl_x_; ctx.table_y = tbl_y_; ctx.table_z = tbl_z_;
+            } else {
+                if (ctx.override_controls) *ctx.override_controls = true;
+                g_baritone.clear_goal();
+                ctx.clear_controls();
+                place_wait_ticks_--;
+                if (place_wait_ticks_ == 0) {
+                    place_fails_++;
+                    bad_place_spots_.insert({tbl_x_, tbl_y_, tbl_z_});
+                    log_debug("[ALTO_CRAFT_RECOVERY] table place unconfirmed at (" +
+                              std::to_string(tbl_x_) + "," + std::to_string(tbl_y_) + "," + std::to_string(tbl_z_) +
+                              ") fails=" + std::to_string(place_fails_));
+                    if (place_fails_ >= 3) {
+                        bad_place_spots_.clear();
+                        place_fails_ = 0;
+                        if (try_carve_place_alcove(ctx)) {
+                            debug_state_ = u8"挖掘放置空间";
+                            return nullptr;
+                        }
+                        debug_state_ = u8"寻找放置位置";
+                        return std::make_shared<TimeoutWanderTask>(u8"放置工作台");
+                    }
+                }
+                debug_state_ = u8"等待工作台放置确认";
+                return nullptr;
+            }
+        }
         int tx = 0, ty = 0, tz = 0;
-        if (ignore_existing_table_ || !ctx.find_nearby_block("crafting_table", 10, tx, ty, tz)) {
+        if (ignore_existing_table_ || !ctx.find_nearby_block("crafting_table", 10, tx, ty, tz, &bad_blocks_)) {
             if (ctx.count_item_key("crafting_table") < 1) {
                 debug_state_ = u8"制作工作台";
                 return altoclef_get_item_task("crafting_table", 1);
             }
-            bool has_spot = ctx.find_open_spot_near(tbl_x_, tbl_y_, tbl_z_);
+            bool has_spot = ctx.find_open_spot_near(tbl_x_, tbl_y_, tbl_z_, &bad_place_spots_);
             if (!has_spot) {
                 if (try_carve_place_alcove(ctx)) {
                     debug_state_ = u8"挖掘放置空间";
@@ -1996,11 +2200,9 @@ protected:
             }
             int tslot = ctx.pull_to_hotbar([](const std::string& n, int) { return n == "crafting_table"; });
             if (tslot >= 0) {
-                if (ctx.try_aimed_place(tbl_x_, tbl_y_, tbl_z_, tslot)) {
-                    placed_here_ = true;
-                    ignore_existing_table_ = false;
-                    ctx.has_placed_table = true;
-                    ctx.table_x = tbl_x_; ctx.table_y = tbl_y_; ctx.table_z = tbl_z_;
+                if (ctx.try_aimed_place(tbl_x_, tbl_y_, tbl_z_, tslot, false)) {
+                    placed_here_ = false;
+                    place_wait_ticks_ = 16;
                 }
             }
             debug_state_ = u8"放置工作台";
@@ -2038,20 +2240,27 @@ protected:
             return nullptr;
         }
 
-        if (!placed_here_ && open_attempts_ > 35) {
-            if (open_attempts_++ < 50) {
-                ctx.navigate_near_block(tbl_x_, tbl_y_, tbl_z_, true);
-                debug_state_ = u8"绕行靠近工作台";
-                return nullptr;
-            }
+        open_attempts_++;
+        if (open_attempts_ > 85) {
+            log_debug("[ALTO_CRAFT_RECOVERY] abandoning unopenable crafting_table at (" +
+                      std::to_string(tbl_x_) + "," + std::to_string(tbl_y_) + "," + std::to_string(tbl_z_) + ")");
+            bad_blocks_.insert({tbl_x_, tbl_y_, tbl_z_});
             open_attempts_ = 0;
-        } else {
-            open_attempts_++;
+            wait_ticks_ = 0;
+            placed_here_ = false;
+            ctx.has_placed_table = false;
+            return nullptr;
+        }
+        if (open_attempts_ > 35 && open_attempts_ <= 50) {
+            ctx.navigate_near_block(tbl_x_, tbl_y_, tbl_z_, true);
+            debug_state_ = u8"绕行靠近工作台";
+            return nullptr;
         }
 
         if (ctx.override_controls) *ctx.override_controls = true;
         g_baritone.clear_goal();
         ctx.clear_controls();
+        if (ctx.ksh) *ctx.ksh = false;
 
         wait_ticks_++;
         if (g_client.open_container_id.load() > 0 && g_client.open_container_type.load() != mc_proto::menu_type::CRAFTING) {
@@ -2060,7 +2269,9 @@ protected:
         }
         if (wait_ticks_ <= 3 || wait_ticks_ > 25) {
             if (ctx.aim_at(tbl_x_ + 0.5, tbl_y_ + 0.5, tbl_z_ + 0.5, 1.5f)) {
-                g_client.send_place(tbl_x_, tbl_y_, tbl_z_, 1, 0.5f, 1.0f, 0.5f);
+                float fcx = 0.5f, fcy = 1.0f, fcz = 0.5f;
+                int face = choose_interact_face(tbl_x_, tbl_y_, tbl_z_, fcx, fcy, fcz);
+                g_client.send_place(tbl_x_, tbl_y_, tbl_z_, face, fcx, fcy, fcz);
                 g_client.send_swing();
                 wait_ticks_ = 4;
             }
@@ -2082,6 +2293,9 @@ private:
     int tbl_x_ = 0, tbl_y_ = 0, tbl_z_ = 0;
     bool placed_here_ = false, recover_table_ = false;
     int wait_ticks_ = 0, break_ticks_ = 0, post_break_wait_ = 0, open_attempts_ = 0;
+    int place_wait_ticks_ = 0, place_fails_ = 0;
+    std::set<std::tuple<int, int, int>> bad_blocks_;
+    std::set<std::tuple<int, int, int>> bad_place_spots_;
     uint64_t seen_fail_seq_ = 0;
     bool ignore_existing_table_ = false;
 };
@@ -2132,6 +2346,10 @@ protected:
         break_ticks_ = 0;
         post_break_wait_ = 0;
         open_attempts_ = 0;
+        place_wait_ticks_ = 0;
+        place_fails_ = 0;
+        bad_blocks_.clear();
+        bad_place_spots_.clear();
         seen_fail_seq_ = g_baritone.fail_seq;
         ignore_existing_furnace_ = false;
     }
@@ -2341,14 +2559,51 @@ protected:
         }
 
         // Step 3: ensure furnace placed nearby (always return to our known active furnace first!)
+        if (place_wait_ticks_ > 0) {
+            if (is_furnace_block_at(fx_, fy_, fz_)) {
+                place_wait_ticks_ = 0;
+                placed_here_ = true;
+                place_fails_ = 0;
+                known_furnace_valid_ = true;
+                known_fin_in_ = 0;
+                known_fin_out_ = 0;
+                ignore_existing_furnace_ = false;
+                ctx.has_placed_furnace = true;
+                ctx.furnace_x = fx_; ctx.furnace_y = fy_; ctx.furnace_z = fz_;
+            } else {
+                if (ctx.override_controls) *ctx.override_controls = true;
+                g_baritone.clear_goal();
+                ctx.clear_controls();
+                place_wait_ticks_--;
+                if (place_wait_ticks_ == 0) {
+                    place_fails_++;
+                    bad_place_spots_.insert({fx_, fy_, fz_});
+                    log_debug("[ALTO_SMELT_RECOVERY] furnace place unconfirmed at (" +
+                              std::to_string(fx_) + "," + std::to_string(fy_) + "," + std::to_string(fz_) +
+                              ") fails=" + std::to_string(place_fails_));
+                    if (place_fails_ >= 3) {
+                        bad_place_spots_.clear();
+                        place_fails_ = 0;
+                        if (try_carve_place_alcove(ctx)) {
+                            debug_state_ = u8"挖掘放置空间";
+                            return nullptr;
+                        }
+                        debug_state_ = u8"寻找放置位置";
+                        return std::make_shared<TimeoutWanderTask>(u8"放置熔炉");
+                    }
+                }
+                debug_state_ = u8"等待熔炉放置确认";
+                return nullptr;
+            }
+        }
         int nx = fx_, ny = fy_, nz = fz_;
-        bool use_known = (known_furnace_valid_ && is_furnace_block_at(fx_, fy_, fz_));
-        if (!use_known && (ignore_existing_furnace_ || !ctx.find_nearby_block("furnace", 10, nx, ny, nz))) {
+        bool use_known = (known_furnace_valid_ && is_furnace_block_at(fx_, fy_, fz_) && !bad_blocks_.count({fx_, fy_, fz_}));
+        if (!use_known && (ignore_existing_furnace_ || !ctx.find_nearby_block("furnace", 10, nx, ny, nz, &bad_blocks_))) {
             if (ctx.count_item_key("furnace") < 1) {
                 debug_state_ = u8"制作熔炉";
                 return altoclef_get_item_task("furnace", 1);
             }
-            bool has_spot = ctx.find_open_spot_near(fx_, fy_, fz_);
+            bool has_spot = ctx.find_open_spot_near(fx_, fy_, fz_, &bad_place_spots_);
             if (!has_spot) {
                 if (try_carve_place_alcove(ctx)) {
                     debug_state_ = u8"挖掘放置空间";
@@ -2366,14 +2621,9 @@ protected:
             }
             int fslot = ctx.pull_to_hotbar([](const std::string& n, int) { return n == "furnace"; });
             if (fslot >= 0) {
-                if (ctx.try_aimed_place(fx_, fy_, fz_, fslot)) {
-                    placed_here_ = true;
-                    known_furnace_valid_ = true;
-                    known_fin_in_ = 0;
-                    known_fin_out_ = 0;
-                    ignore_existing_furnace_ = false;
-                    ctx.has_placed_furnace = true;
-                    ctx.furnace_x = fx_; ctx.furnace_y = fy_; ctx.furnace_z = fz_;
+                if (ctx.try_aimed_place(fx_, fy_, fz_, fslot, false)) {
+                    placed_here_ = false;
+                    place_wait_ticks_ = 16;
                 }
             }
             debug_state_ = u8"放置熔炉";
@@ -2399,19 +2649,33 @@ protected:
 
         // Step 5: interact / load / collect output
         if (!furnace_open) {
-            if (!placed_here_ && !known_furnace_valid_ && open_attempts_ > 35) {
-                if (open_attempts_++ < 50) {
-                    ctx.navigate_near_block(fx_, fy_, fz_, true);
-                    debug_state_ = u8"绕行靠近熔炉";
+            open_attempts_++;
+            if (open_attempts_ > 85) {
+                if (!loaded_once_) {
+                    log_debug("[ALTO_SMELT_RECOVERY] abandoning unopenable furnace at (" +
+                              std::to_string(fx_) + "," + std::to_string(fy_) + "," + std::to_string(fz_) + ")");
+                    bad_blocks_.insert({fx_, fy_, fz_});
+                    open_attempts_ = 0;
+                    wait_ticks_ = 0;
+                    placed_here_ = false;
+                    known_furnace_valid_ = false;
+                    ctx.has_placed_furnace = false;
                     return nullptr;
+                } else {
+                    open_attempts_ = 36;
+                    log_debug("[ALTO_SMELT_RECOVERY] retrying navigation to loaded furnace at (" +
+                              std::to_string(fx_) + "," + std::to_string(fy_) + "," + std::to_string(fz_) + ")");
                 }
-                open_attempts_ = 0;
-            } else {
-                open_attempts_++;
+            }
+            if (open_attempts_ > 35 && open_attempts_ <= 50) {
+                ctx.navigate_near_block(fx_, fy_, fz_, true);
+                debug_state_ = u8"绕行靠近熔炉";
+                return nullptr;
             }
             if (ctx.override_controls) *ctx.override_controls = true;
             g_baritone.clear_goal();
             ctx.clear_controls();
+            if (ctx.ksh) *ctx.ksh = false;
             if (g_client.open_container_id.load() > 0 && g_client.open_container_type.load() != mc_proto::menu_type::FURNACE) {
                 g_client.send_close_container(g_client.open_container_id.load());
                 return nullptr;
@@ -2419,7 +2683,9 @@ protected:
             wait_ticks_++;
             if (wait_ticks_ <= 3 || wait_ticks_ > 25) {
                 if (ctx.aim_at(fx_ + 0.5, fy_ + 0.5, fz_ + 0.5, 1.5f)) {
-                    g_client.send_place(fx_, fy_, fz_, 1, 0.5f, 1.0f, 0.5f);
+                    float fcx = 0.5f, fcy = 1.0f, fcz = 0.5f;
+                    int face = choose_interact_face(fx_, fy_, fz_, fcx, fcy, fcz);
+                    g_client.send_place(fx_, fy_, fz_, face, fcx, fcy, fcz);
                     g_client.send_swing();
                     wait_ticks_ = 4;
                 }
@@ -2542,6 +2808,9 @@ private:
     int known_fin_in_ = 0, known_fin_out_ = 0;
     int idle_no_burn_ticks_ = 0, fuel_load_grace_ = 0;
     int wait_ticks_ = 0, smelt_ticks_ = 0, break_ticks_ = 0, post_break_wait_ = 0, open_attempts_ = 0;
+    int place_wait_ticks_ = 0, place_fails_ = 0;
+    std::set<std::tuple<int, int, int>> bad_blocks_;
+    std::set<std::tuple<int, int, int>> bad_place_spots_;
     uint64_t seen_fail_seq_ = 0;
     bool ignore_existing_furnace_ = false;
 };
