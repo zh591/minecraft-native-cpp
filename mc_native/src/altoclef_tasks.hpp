@@ -70,7 +70,7 @@ struct AltoContext {
     bool navigate_near_block(int bx, int by, int bz, bool allow_break_if_blocked = true);
     bool try_aimed_place(int px, int py, int pz, int slot_hint, bool optimistic_world_set = true);
     bool find_open_spot_near(int& ox, int& oy, int& oz, const std::set<std::tuple<int, int, int>>* skip = nullptr);
-    bool find_nearby_block(const std::string& name, int r, int& ox, int& oy, int& oz, const std::set<std::tuple<int, int, int>>* skip = nullptr);
+    bool find_nearby_block(const std::string& name, int r, int& ox, int& oy, int& oz, const std::set<std::tuple<int, int, int>>* skip = nullptr, int dy_lo = -4, int dy_hi = 10);
 
     // Inventory & catalogue helpers
     static int item_id_of(const std::string& name);
@@ -79,7 +79,7 @@ struct AltoContext {
     int count_item_key(const std::string& key) const;
     int pull_to_hotbar(const std::function<bool(const std::string&, int)>& pred);
     bool has_mining_req(altoclef_cat::MiningReq req) const;
-    int equip_best_tool_for_block(const std::string& block_name);
+    int equip_best_tool_for_block(const std::string& block_name, bool avoid_shears = false);
     int count_fuel_units() const;
     static double edible_food_points();
     static double potential_food_points();
@@ -140,6 +140,8 @@ struct AltoWorkloadMetrics {
 std::string altoclef_zh_item_name(const std::string& raw_key);
 std::string altoclef_zh_mob_name(const std::string& mob);
 int altoclef_item_id_for_key(const std::string& raw_key);
+bool altoclef_is_nether_only_resource(const std::string& raw_key);
+bool altoclef_needs_nether_recursively(const std::string& raw_key, int depth = 0);
 std::shared_ptr<AltoTask> altoclef_get_item_task(const std::string& key, int count);
 altoclef_cat::MiningReq altoclef_infer_block_mining_req(const std::string& block_name);
 std::vector<std::string> altoclef_format_dependency_tree(const std::string& key, int count, int max_depth = 6);

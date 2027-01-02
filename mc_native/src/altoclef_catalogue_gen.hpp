@@ -680,7 +680,7 @@ inline const std::vector<Entry>& all() {
         {"cod", ResourceKind::MOB_DROP, MiningReq::HAND, 1, false, "", "cod", {"cod"}, {}, {{"", "", "", "", "", "", "", "", ""}}},
         {"cooked_cod", ResourceKind::SMELT, MiningReq::HAND, 1, false, "cod", "", {"cooked_cod"}, {}, {{"", "", "", "", "", "", "", "", ""}}},
         {"milk", ResourceKind::CRAFT_3X3, MiningReq::HAND, 1, false, "", "", {"milk_bucket"}, {}, {{"bucket", "", "", "", "", "", "", "", ""}}},
-        {"apple", ResourceKind::MINE, MiningReq::HAND, 1, false, "", "", {"apple"}, {"oak_leaves"}, {{"", "", "", "", "", "", "", "", ""}}},
+        {"apple", ResourceKind::MINE, MiningReq::HAND, 1, false, "", "", {"apple"}, {"oak_leaves", "dark_oak_leaves"}, {{"", "", "", "", "", "", "", "", ""}}},
         {"baked_potato", ResourceKind::SMELT, MiningReq::HAND, 1, false, "potato", "", {"baked_potato"}, {}, {{"", "", "", "", "", "", "", "", ""}}},
         {"mushroom_stew", ResourceKind::CRAFT_2X2, MiningReq::HAND, 1, false, "", "", {"mushroom_stew"}, {}, {{"red_mushroom", "brown_mushroom", "bowl", "", "", "", "", "", ""}}},
         {"suspicious_stew", ResourceKind::CRAFT_2X2, MiningReq::HAND, 1, false, "", "", {"suspicious_stew"}, {}, {{"red_mushroom", "brown_mushroom", "bowl", "flower", "", "", "", "", ""}}},

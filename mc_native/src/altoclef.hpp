@@ -55,6 +55,7 @@ private:
     AltoTaskChain* active_chain_ = nullptr;
     std::vector<std::pair<std::string, int>> get_targets_;
     int budget_tick_cd_ = 0;
+    int last_dim_kind_ = -1;
     int blocks_target_ = 16;
     int coal_target_ = 0;
     float est_total_eta_ = 0.0f;

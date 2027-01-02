@@ -1149,9 +1149,9 @@ public:
             return 70.0f;
         }
 
-        // Hunt animals: initial 48m spawn scan -> en-route 26m -> desperate 96m
+        // Hunt animals: initial 48m spawn scan -> en-route 26m -> desperate 96m (skip in Nether)
         bool need_more_food = (pot_pts < target_food_pts) || desperate;
-        if (need_more_food && hunt_cooldown == 0) {
+        if (need_more_food && hunt_cooldown == 0 && g_client.dimension_kind.load() != 1) {
             double scan_r = desperate ? 96.0 : ((pot_pts < 12 && no_start_animal_ticks < 40) ? 48.0 : (opt_hunt ? 26.0 : 0.0));
             if (scan_r > 0.0 && find_closest_animal(scan_r, hunt_eid_, hunt_x_, hunt_y_, hunt_z_, hunt_d_, hunt_name_)) {
                 no_start_animal_ticks = 0;
@@ -1692,6 +1692,7 @@ void AltoClefBrain::stop() {
     status_text.clear();
     get_targets_.clear();
     budget_tick_cd_ = 0;
+    last_dim_kind_ = -1;
     coal_target_ = 0;
     est_total_eta_ = 0.0f;
     budget_note_zh_.clear();
@@ -1909,6 +1910,25 @@ void AltoClefBrain::tick(bool& kw, bool& ks, bool& ka, bool& kd,
     ctx_.kct = &kct;
     ctx_.bot_mine = &bot_mine;
     ctx_.override_controls = &override_controls;
+
+    int cur_dim = g_client.dimension_kind.load();
+    if (last_dim_kind_ != -1 && cur_dim != last_dim_kind_) {
+        g_baritone.clear_goal();
+        ctx_.click_queue.clear();
+        ctx_.restore_baritone_break();
+        ctx_.has_placed_table = false;
+        ctx_.has_placed_furnace = false;
+        cached_tree_ms_ = 0;
+        log_debug("[ALTO_DIM] switched from=" + std::to_string(last_dim_kind_) +
+                  " to=" + std::to_string(cur_dim));
+    }
+    last_dim_kind_ = cur_dim;
+
+    if (!g_client.sync.has_spawned || g_client.chunksLoaded.load() == 0) {
+        override_controls = true;
+        ctx_.clear_controls();
+        return;
+    }
 
     if (ctx_.click_cd > 0) ctx_.click_cd--;
     if (--budget_tick_cd_ <= 0) {

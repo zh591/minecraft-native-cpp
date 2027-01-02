@@ -219,8 +219,15 @@ bool is_under_open_sky(int bx, int by, int bz) {
 
 bool is_surface_wander_reason(const std::string& r) {
     return r == "log" || ends_with(r, "_log") || r == "planks" ||
+           r == "apple" || r == "sapling" || ends_with(r, "_sapling") ||
+           r == "leaves" || ends_with(r, "_leaves") ||
            r == "cow" || r == "pig" || r == "sheep" || r == "chicken" || r == "rabbit" ||
            r.find(u8"放置") != std::string::npos;
+}
+
+static inline void player_vanilla_rot(float& vyaw, float& vpitch) {
+    vyaw = 180.0f - g_player.yaw * (180.0f / (float)PI_D);
+    vpitch = -g_player.pitch * (180.0f / (float)PI_D);
 }
 
 bool find_surface_escape_goal(AltoContext& ctx, int& gx, int& gy, int& gz) {
@@ -554,7 +561,7 @@ bool AltoContext::has_mining_req(altoclef_cat::MiningReq req) const {
     return best >= need;
 }
 
-int AltoContext::equip_best_tool_for_block(const std::string& block_name) {
+int AltoContext::equip_best_tool_for_block(const std::string& block_name, bool avoid_shears) {
     if (g_client.gameMode == 1 || block_name.empty()) return g_player.selected_slot;
     int best_slot = -1;
     float best_inc = -1.0f;
@@ -563,6 +570,7 @@ int AltoContext::equip_best_tool_for_block(const std::string& block_name) {
         for (int s = 9; s <= 44; s++) {
             const SlotItem& it = g_client.player_slots[s];
             std::string iname = (it.id > 0 && it.count > 0) ? item_name_of(it.id) : "";
+            if (avoid_shears && iname == "shears") continue;
             float inc = calc_break_progress_per_tick(block_name, iname, true, false);
             if (inc > best_inc || (std::fabs(inc - best_inc) < 1e-6f && s >= 36)) {
                 best_inc = inc;
@@ -710,18 +718,19 @@ bool AltoContext::navigate_baritone_to(int bx, int by, int bz, bool has_y, bool 
 }
 
 bool AltoContext::navigate_near_block(int bx, int by, int bz, bool allow_break_if_blocked) {
-    // Hysteresis: keep current adjacent standing goal if it is still valid & within reach of (bx,by,bz)
+    // Hysteresis: keep current adjacent/under-canopy standing goal if it is still valid & within reach of (bx,by,bz)
     if (g_baritone.is_running() && g_baritone.goal_mode == BaritonePathfinder::GOAL_BLOCK) {
         int cgx = g_baritone.goal_x, cgy = g_baritone.goal_y, cgz = g_baritone.goal_z;
-        if (std::abs(cgx - bx) <= 1 && std::abs(cgz - bz) <= 1 && (cgx != bx || cgz != bz) &&
-            cgy >= by - 3 && cgy <= by + 2 &&
+        if (std::abs(cgx - bx) <= 1 && std::abs(cgz - bz) <= 1 &&
+            (cgx != bx || cgz != bz || cgy <= by - 2) &&
+            cgy >= by - 4 && cgy <= by + 2 &&
             is_block_passable_for_place(cgx, cgy, cgz) &&
             is_block_passable_for_place(cgx, cgy + 1, cgz) &&
             is_block_solid_support(cgx, cgy - 1, cgz)) {
             double rdx = (double)bx - (double)cgx;
             double rdy = ((double)by + 0.5) - ((double)cgy + g_player.eye_height);
             double rdz = (double)bz - (double)cgz;
-            if (rdx * rdx + rdy * rdy + rdz * rdz <= 3.8 * 3.8) {
+            if (rdx * rdx + rdy * rdy + rdz * rdz <= 4.15 * 4.15) {
                 set_baritone_break(allow_break_if_blocked || baritone_break_saved);
                 return false;
             }
@@ -734,9 +743,10 @@ bool AltoContext::navigate_near_block(int bx, int by, int bz, bool allow_break_i
     int gx = bx, gy = by, gz = bz;
     bool found_stand = false;
     double best_nd = 1e9;
-    const int nd[8][2] = {{1,0}, {-1,0}, {0,1}, {0,-1}, {1,1}, {-1,-1}, {1,-1}, {-1,1}};
-    for (int i = 0; i < 8; i++) {
-        for (int dy = -3; dy <= 2; dy++) {
+    const int nd[9][2] = {{0,0}, {1,0}, {-1,0}, {0,1}, {0,-1}, {1,1}, {-1,-1}, {1,-1}, {-1,1}};
+    for (int i = 0; i < 9; i++) {
+        for (int dy = -4; dy <= 2; dy++) {
+            if (i == 0 && dy > -2) continue; // may stand directly under a canopy leaf, never inside it
             int ax = bx + nd[i][0], ay = by + dy, az = bz + nd[i][1];
             if (ax == cur_px && ay == cur_py && az == cur_pz) continue;
             if (!is_block_passable_for_place(ax, ay, az) || !is_block_passable_for_place(ax, ay + 1, az) ||
@@ -746,7 +756,7 @@ bool AltoContext::navigate_near_block(int bx, int by, int bz, bool allow_break_i
             double rdx = (double)bx - (double)ax;
             double rdy = ((double)by + 0.5) - ((double)ay + g_player.eye_height);
             double rdz = (double)bz - (double)az;
-            if (rdx * rdx + rdy * rdy + rdz * rdz > 3.8 * 3.8) continue;
+            if (rdx * rdx + rdy * rdy + rdz * rdz > 4.15 * 4.15) continue;
             double d = std::hypot((double)ax + 0.5 - g_player.x, (double)az + 0.5 - g_player.z) +
                        std::fabs((double)ay - g_player.y) * 1.5;
             if (d < best_nd) { best_nd = d; gx = ax; gy = ay; gz = az; found_stand = true; }
@@ -867,7 +877,7 @@ bool AltoContext::find_open_spot_near(int& ox, int& oy, int& oz, const std::set<
     return false;
 }
 
-bool AltoContext::find_nearby_block(const std::string& name, int r, int& ox, int& oy, int& oz, const std::set<std::tuple<int, int, int>>* skip) {
+bool AltoContext::find_nearby_block(const std::string& name, int r, int& ox, int& oy, int& oz, const std::set<std::tuple<int, int, int>>* skip, int dy_lo, int dy_hi) {
     if (name.empty() || g_blockdata.nNames == 0 || g_blockdata.nStates == 0) return false;
     uint32_t target_nid = UINT32_MAX;
     for (uint32_t i = 0; i < g_blockdata.nNames; i++) {
@@ -878,7 +888,7 @@ bool AltoContext::find_nearby_block(const std::string& name, int r, int& ox, int
     int bx = (int)std::floor(g_player.x), by = (int)std::floor(g_player.y + 0.15), bz = (int)std::floor(g_player.z);
     int x0 = bx - r, x1 = bx + r;
     int z0 = bz - r, z1 = bz + r;
-    int y0 = by - 4, y1 = by + 10;
+    int y0 = by + dy_lo, y1 = by + dy_hi;
     int min_cx = x0 >> 4, max_cx = x1 >> 4;
     int min_cz = z0 >> 4, max_cz = z1 >> 4;
 
@@ -1378,7 +1388,11 @@ protected:
         int px = (int)std::floor(g_player.x);
         int py = (int)std::floor(g_player.y);
         int pz = (int)std::floor(g_player.z);
-        if (is_surface_wander_reason(reason_) && !is_under_open_sky(px, py, pz)) {
+        if (g_client.dimension_kind.load() == 1 && reason_ == "ancient_debris" && py > 22) {
+            pick_wander_waypoint(ctx, gx_, gz_, force_turn);
+            gy_ = std::max(14, py - 12);
+            has_y_ = true;
+        } else if (is_surface_wander_reason(reason_) && !is_under_open_sky(px, py, pz)) {
             if (force_turn) {
                 if (!ctx.wander_heading_init) {
                     ctx.wander_heading = (double)((ctx.wander_angle_seed++ * 53) % 360) * PI_D / 180.0;
@@ -1472,6 +1486,849 @@ private:
     altoclef_cat::MiningReq req_;
 };
 
+class CollectWaterBucketTask : public AltoTask {
+public:
+    explicit CollectWaterBucketTask(int count) : count_(count) {}
+    bool is_finished(AltoContext& ctx) const override {
+        return ctx.count_item_key("water_bucket") >= count_;
+    }
+    bool is_equal(const AltoTask* other) const override {
+        auto* o = dynamic_cast<const CollectWaterBucketTask*>(other);
+        return o && o->count_ == count_;
+    }
+    std::string debug_name() const override { return u8"装水桶"; }
+
+protected:
+    void on_start(AltoContext&) override {
+        has_src_ = false;
+        aim_ticks_ = 0;
+        scoop_cd_ = 0;
+        scoop_tries_ = 0;
+        rescan_cd_ = 0;
+        bad_srcs_.clear();
+    }
+    std::shared_ptr<AltoTask> on_tick(AltoContext& ctx) override {
+        if (ctx.count_item_key("bucket") < 1) {
+            debug_state_ = u8"合成铁桶";
+            return altoclef_get_item_task("bucket", 1);
+        }
+        if (scoop_cd_ > 0) scoop_cd_--;
+        int px = (int)std::floor(g_player.x), py = (int)std::floor(g_player.y), pz = (int)std::floor(g_player.z);
+
+        auto is_water_source = [](int x, int y, int z) -> bool {
+            uint16_t st = g_world.get(x, y, z);
+            return st < g_blockdata.nStates && g_blockdata.states[st].fluid == 1 && g_blockdata.states[st].level == 0;
+        };
+        if (has_src_ && !is_water_source(wx_, wy_, wz_)) {
+            has_src_ = false; aim_ticks_ = 0; scoop_tries_ = 0;
+        }
+        if (!has_src_ && rescan_cd_ > 0) {
+            rescan_cd_--;
+            debug_state_ = u8"搜寻水源";
+            return std::make_shared<TimeoutWanderTask>("water_bucket");
+        }
+        if (!has_src_) {
+            struct GridSlot {
+                int minY = -64, nsec = 0;
+                std::shared_ptr<const std::vector<uint16_t>> blocks;
+            };
+            int radius = 48;
+            int x0 = px - radius, x1 = px + radius;
+            int z0 = pz - radius, z1 = pz + radius;
+            int y0 = std::max(g_world.minY + 4, py - 16);
+            int y1 = py + 16;
+            int min_cx = (x0 - 2) >> 4, max_cx = (x1 + 2) >> 4;
+            int min_cz = (z0 - 2) >> 4, max_cz = (z1 + 2) >> 4;
+            int nx = max_cx - min_cx + 1, nz = max_cz - min_cz + 1;
+            std::vector<GridSlot> grid((size_t)(nx * nz));
+            {
+                std::shared_lock<std::shared_mutex> l(g_world.mtx);
+                for (int cx = min_cx; cx <= max_cx; cx++) {
+                    int oi = (cx - min_cx) * nz;
+                    for (int cz = min_cz; cz <= max_cz; cz++) {
+                        auto it = g_world.chunks.find(World::key(cx, cz));
+                        if (it != g_world.chunks.end() && it->second && it->second->blocks) {
+                            GridSlot& gs = grid[(size_t)(oi + (cz - min_cz))];
+                            gs.minY = it->second->minY;
+                            gs.nsec = it->second->nsec;
+                            gs.blocks = it->second->blocks;
+                        }
+                    }
+                }
+            }
+            auto fget = [&](int x, int y, int z) -> uint16_t {
+                int cx = (x >> 4) - min_cx, cz = (z >> 4) - min_cz;
+                if ((unsigned)cx >= (unsigned)nx || (unsigned)cz >= (unsigned)nz) return 0;
+                const GridSlot& gs = grid[(size_t)(cx * nz + cz)];
+                if (!gs.blocks) return 0;
+                int ry = y - gs.minY;
+                if ((unsigned)ry >= (unsigned)(gs.nsec * 16)) return 0;
+                return (*gs.blocks)[(size_t)((ry * 16 + (z & 15)) * 16 + (x & 15))];
+            };
+            auto fpass = [&](int x, int y, int z) -> bool {
+                uint16_t st = fget(x, y, z);
+                if (st == 0 || g_blockdata.is_air(st)) return true;
+                const Model* m = g_blockdata.model_of(st);
+                return !m || (m->flags & 1);
+            };
+            auto fsolid = [&](int x, int y, int z) -> bool {
+                uint16_t st = fget(x, y, z);
+                if (st == 0 || g_blockdata.is_air(st)) return false;
+                if (st < g_blockdata.nStates && g_blockdata.states[st].fluid != 0) return false;
+                const Model* m = g_blockdata.model_of(st);
+                return m && !(m->flags & 1);
+            };
+            double best_sc = 1e18;
+            for (int cx = (x0 >> 4); cx <= (x1 >> 4); cx++) {
+                int gi_x = (cx - min_cx) * nz;
+                int lx_lo = std::max(0, x0 - cx * 16), lx_hi = std::min(15, x1 - cx * 16);
+                for (int cz = (z0 >> 4); cz <= (z1 >> 4); cz++) {
+                    const GridSlot& gs = grid[(size_t)(gi_x + (cz - min_cz))];
+                    if (!gs.blocks) continue;
+                    const auto& blks = *gs.blocks;
+                    int cy_lo = std::max(y0, gs.minY);
+                    int cy_hi = std::min(y1, gs.minY + gs.nsec * 16 - 1);
+                    int lz_lo = std::max(0, z0 - cz * 16), lz_hi = std::min(15, z1 - cz * 16);
+                    for (int y = cy_lo; y <= cy_hi; y++) {
+                        int ry_off = (y - gs.minY) * 256;
+                        for (int lz = lz_lo; lz <= lz_hi; lz++) {
+                            int z = cz * 16 + lz, row_off = ry_off + lz * 16;
+                            for (int lx = lx_lo; lx <= lx_hi; lx++) {
+                                uint16_t st = blks[(size_t)(row_off + lx)];
+                                if (st == 0 || st >= g_blockdata.nStates) continue;
+                                if (g_blockdata.states[st].fluid != 1 || g_blockdata.states[st].level != 0) continue;
+                                int x = cx * 16 + lx;
+                                if (bad_srcs_.count({x, y, z})) continue;
+                                if (!fpass(x, y + 1, z)) continue;
+                                uint16_t up_st = fget(x, y + 1, z);
+                                if (up_st < g_blockdata.nStates && g_blockdata.states[up_st].fluid != 0) continue;
+                                bool has_bank = false;
+                                int bx_b = x, by_b = y + 1, bz_b = z;
+                                double best_bd = 1e9;
+                                for (int dx = -3; dx <= 3; dx++) {
+                                    for (int dz = -3; dz <= 3; dz++) {
+                                        if (dx == 0 && dz == 0) continue;
+                                        if (std::abs(dx) + std::abs(dz) > 4) continue;
+                                        for (int dy = -1; dy <= 2; dy++) {
+                                            int tx = x + dx, ty = y + dy, tz = z + dz;
+                                            if (!fsolid(tx, ty - 1, tz) || !fpass(tx, ty, tz) || !fpass(tx, ty + 1, tz)) continue;
+                                            uint16_t fst = fget(tx, ty, tz);
+                                            if (fst < g_blockdata.nStates && g_blockdata.states[fst].fluid != 0) continue;
+                                            double dd = std::hypot((double)dx, (double)dz) + std::abs(dy) * 0.4;
+                                            if (dd < best_bd) { best_bd = dd; bx_b = tx; by_b = ty; bz_b = tz; has_bank = true; }
+                                        }
+                                    }
+                                }
+                                if (!has_bank) continue;
+                                double sc = std::hypot((double)(x - px), (double)(z - pz)) + std::abs(y - py) * 1.5;
+                                if (sc < best_sc) {
+                                    best_sc = sc; wx_ = x; wy_ = y; wz_ = z;
+                                    sx_ = bx_b; sy_ = by_b; sz_ = bz_b; has_src_ = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (!has_src_) {
+                rescan_cd_ = 45;
+                debug_state_ = u8"搜寻水源";
+                return std::make_shared<TimeoutWanderTask>("water_bucket");
+            }
+        }
+        double dist_w = std::sqrt(std::pow(wx_ + 0.5 - g_player.x, 2) +
+                                  std::pow(wy_ + 0.5 - (g_player.y + g_player.eye_height), 2) +
+                                  std::pow(wz_ + 0.5 - g_player.z, 2));
+        if (dist_w > 3.6) {
+            aim_ticks_ = 0;
+            ctx.navigate_baritone_to(sx_, sy_, sz_, true, true);
+            debug_state_ = u8"前往水源装水";
+            return nullptr;
+        }
+        if (ctx.override_controls) *ctx.override_controls = true;
+        g_baritone.clear_goal();
+        ctx.clear_controls();
+        int bslot = ctx.pull_to_hotbar([](const std::string& n, int) { return n == "bucket"; });
+        if (bslot < 0) return altoclef_get_item_task("bucket", 1);
+        if (g_player.selected_slot != bslot) {
+            g_player.selected_slot = bslot;
+            g_client.send_held_slot(bslot);
+            aim_ticks_ = 0;
+            return nullptr;
+        }
+        if (ctx.hotbar_swap_wait_ticks > 0) {
+            ctx.hotbar_swap_wait_ticks--;
+            return nullptr;
+        }
+        bool aimed = ctx.aim_at(wx_ + 0.5, wy_ + 0.5, wz_ + 0.5, 1.5f);
+        if (!aimed) { aim_ticks_ = 0; return nullptr; }
+        if (++aim_ticks_ < 2 || scoop_cd_ > 0) return nullptr;
+        float vyaw = 0.0f, vpitch = 0.0f;
+        player_vanilla_rot(vyaw, vpitch);
+        g_client.send_use_item(0, vyaw, vpitch);
+        g_client.send_swing();
+        g_hand_swing = 0.001f;
+        scoop_cd_ = 12;
+        if (++scoop_tries_ >= 3) {
+            bad_srcs_.insert({wx_, wy_, wz_});
+            has_src_ = false;
+            scoop_tries_ = 0;
+        }
+        debug_state_ = u8"取水中";
+        return nullptr;
+    }
+    void on_stop(AltoContext& ctx) override { ctx.restore_baritone_break(); }
+
+private:
+    int count_;
+    bool has_src_ = false;
+    int wx_ = 0, wy_ = 0, wz_ = 0;
+    int sx_ = 0, sy_ = 0, sz_ = 0;
+    int aim_ticks_ = 0, scoop_cd_ = 0, scoop_tries_ = 0, rescan_cd_ = 0;
+    std::set<std::tuple<int, int, int>> bad_srcs_;
+};
+
+static std::shared_ptr<AltoTask> make_mine_obsidian_task(int count);
+
+class CollectObsidianTask : public AltoTask {
+public:
+    explicit CollectObsidianTask(int count) : count_(count) {}
+    bool is_finished(AltoContext& ctx) const override {
+        return ctx.count_item_key("obsidian") >= count_;
+    }
+    bool is_equal(const AltoTask* other) const override {
+        auto* o = dynamic_cast<const CollectObsidianTask*>(other);
+        return o && o->count_ == count_;
+    }
+    std::string debug_name() const override { return u8"获取黑曜石"; }
+
+protected:
+    void on_start(AltoContext&) override {
+        scoop_water_pending_ = false;
+        cast_wait_ticks_ = 0;
+        cast_tries_ = 0;
+        has_lava_spot_ = false;
+        aim_ticks_ = 0;
+        bad_lava_.clear();
+    }
+    std::shared_ptr<AltoTask> on_tick(AltoContext& ctx) override {
+        if (!ctx.has_mining_req(altoclef_cat::MiningReq::DIAMOND)) {
+            debug_state_ = u8"升级钻石镐";
+            return std::make_shared<SatisfyMiningRequirementTask>(altoclef_cat::MiningReq::DIAMOND);
+        }
+        // Scoop back our cast water after adjacent lava turns to obsidian
+        if (scoop_water_pending_) {
+            if (cast_wait_ticks_ > 0) {
+                cast_wait_ticks_--;
+                if (ctx.override_controls) *ctx.override_controls = true;
+                g_baritone.clear_goal();
+                ctx.clear_controls();
+                debug_state_ = u8"等待岩浆凝固成黑曜石";
+                return nullptr;
+            }
+            uint16_t wst = g_world.get(pw_x_, pw_y_, pw_z_);
+            bool water_still_there = (wst < g_blockdata.nStates && g_blockdata.states[wst].fluid == 1);
+            if (!water_still_there || ctx.count_item_key("water_bucket") >= 1 || ++cast_tries_ > 50) {
+                scoop_water_pending_ = false;
+                cast_tries_ = 0;
+                has_lava_spot_ = false;
+                aim_ticks_ = 0;
+            } else {
+                int bslot = ctx.pull_to_hotbar([](const std::string& n, int) { return n == "bucket"; });
+                if (bslot >= 0) {
+                    if (ctx.override_controls) *ctx.override_controls = true;
+                    g_baritone.clear_goal();
+                    ctx.clear_controls();
+                    if (g_player.selected_slot != bslot) {
+                        g_player.selected_slot = bslot;
+                        g_client.send_held_slot(bslot);
+                        aim_ticks_ = 0;
+                        return nullptr;
+                    }
+                    if (ctx.hotbar_swap_wait_ticks > 0) { ctx.hotbar_swap_wait_ticks--; return nullptr; }
+                    if (ctx.aim_at(pw_x_ + 0.5, pw_y_ + 0.5, pw_z_ + 0.5, 1.5f) && ++aim_ticks_ >= 2 && (cast_tries_ % 8 == 1)) {
+                        float vyaw = 0.0f, vpitch = 0.0f;
+                        player_vanilla_rot(vyaw, vpitch);
+                        g_client.send_use_item(0, vyaw, vpitch);
+                        g_client.send_swing();
+                    }
+                }
+                debug_state_ = u8"收回浇铸用水";
+                return nullptr;
+            }
+        }
+        // Check for natural obsidian or nearby dropped obsidian first
+        bool has_obs_drop = false;
+        {
+            std::lock_guard<std::mutex> l(g_client.entitiesMtx);
+            for (const auto& kv : g_client.entities) {
+                const Entity& e = kv.second;
+                if (e.is_item && e.item.id > 0 && AltoContext::item_name_of(e.item.id) == "obsidian" &&
+                    std::hypot(e.x - g_player.x, e.z - g_player.z) <= 18.0) {
+                    has_obs_drop = true;
+                    break;
+                }
+            }
+        }
+        int ox = 0, oy = 0, oz = 0;
+        if (has_obs_drop || ctx.find_nearby_block("obsidian", 56, ox, oy, oz, nullptr, g_world.minY + 4 - (int)std::floor(g_player.y), 24)) {
+            debug_state_ = u8"挖掘黑曜石";
+            return make_mine_obsidian_task(count_);
+        }
+        // Lava + Water Bucket casting fallback
+        if (ctx.count_item_key("water_bucket") < 1) {
+            debug_state_ = u8"获取水桶用于浇铸黑曜石";
+            return std::make_shared<CollectWaterBucketTask>(1);
+        }
+        int px = (int)std::floor(g_player.x), py = (int)std::floor(g_player.y), pz = (int)std::floor(g_player.z);
+        if (!has_lava_spot_) {
+            struct GridSlot {
+                int minY = -64, nsec = 0;
+                std::shared_ptr<const std::vector<uint16_t>> blocks;
+            };
+            int radius = 56;
+            int x0 = px - radius, x1 = px + radius;
+            int z0 = pz - radius, z1 = pz + radius;
+            int y0 = std::max(g_world.minY + 4, py - 48);
+            int y1 = py + 20;
+            int min_cx = (x0 - 2) >> 4, max_cx = (x1 + 2) >> 4;
+            int min_cz = (z0 - 2) >> 4, max_cz = (z1 + 2) >> 4;
+            int nx = max_cx - min_cx + 1, nz = max_cz - min_cz + 1;
+            std::vector<GridSlot> grid((size_t)(nx * nz));
+            {
+                std::shared_lock<std::shared_mutex> l(g_world.mtx);
+                for (int cx = min_cx; cx <= max_cx; cx++) {
+                    int oi = (cx - min_cx) * nz;
+                    for (int cz = min_cz; cz <= max_cz; cz++) {
+                        auto it = g_world.chunks.find(World::key(cx, cz));
+                        if (it != g_world.chunks.end() && it->second && it->second->blocks) {
+                            GridSlot& gs = grid[(size_t)(oi + (cz - min_cz))];
+                            gs.minY = it->second->minY;
+                            gs.nsec = it->second->nsec;
+                            gs.blocks = it->second->blocks;
+                        }
+                    }
+                }
+            }
+            auto fget = [&](int x, int y, int z) -> uint16_t {
+                int cx = (x >> 4) - min_cx, cz = (z >> 4) - min_cz;
+                if ((unsigned)cx >= (unsigned)nx || (unsigned)cz >= (unsigned)nz) return 0;
+                const GridSlot& gs = grid[(size_t)(cx * nz + cz)];
+                if (!gs.blocks) return 0;
+                int ry = y - gs.minY;
+                if ((unsigned)ry >= (unsigned)(gs.nsec * 16)) return 0;
+                return (*gs.blocks)[(size_t)((ry * 16 + (z & 15)) * 16 + (x & 15))];
+            };
+            auto fsolid = [&](int x, int y, int z) -> bool {
+                uint16_t st = fget(x, y, z);
+                if (st == 0 || g_blockdata.is_air(st)) return false;
+                if (st < g_blockdata.nStates && g_blockdata.states[st].fluid != 0) return false;
+                const Model* m = g_blockdata.model_of(st);
+                return m && !(m->flags & 1);
+            };
+            auto fair = [&](int x, int y, int z) -> bool {
+                uint16_t st = fget(x, y, z);
+                return st == 0 || g_blockdata.is_air(st);
+            };
+            double best_sc = 1e18;
+            static const int kH4[4][2] = {{1,0}, {-1,0}, {0,1}, {0,-1}};
+            for (int cx = (x0 >> 4); cx <= (x1 >> 4); cx++) {
+                int gi_x = (cx - min_cx) * nz;
+                int lx_lo = std::max(0, x0 - cx * 16), lx_hi = std::min(15, x1 - cx * 16);
+                for (int cz = (z0 >> 4); cz <= (z1 >> 4); cz++) {
+                    const GridSlot& gs = grid[(size_t)(gi_x + (cz - min_cz))];
+                    if (!gs.blocks) continue;
+                    const auto& blks = *gs.blocks;
+                    int cy_lo = std::max(y0, gs.minY);
+                    int cy_hi = std::min(y1, gs.minY + gs.nsec * 16 - 1);
+                    int lz_lo = std::max(0, z0 - cz * 16), lz_hi = std::min(15, z1 - cz * 16);
+                    for (int y = cy_lo; y <= cy_hi; y++) {
+                        int ry_off = (y - gs.minY) * 256;
+                        for (int lz = lz_lo; lz <= lz_hi; lz++) {
+                            int z = cz * 16 + lz, row_off = ry_off + lz * 16;
+                            for (int lx = lx_lo; lx <= lx_hi; lx++) {
+                                uint16_t st = blks[(size_t)(row_off + lx)];
+                                if (st == 0 || st >= g_blockdata.nStates) continue;
+                                if (g_blockdata.states[st].fluid != 2 || g_blockdata.states[st].level != 0) continue;
+                                int x = cx * 16 + lx;
+                                if (bad_lava_.count({x, y, z})) continue;
+                                if (!fair(x, y + 1, z)) continue;
+                                for (int hi = 0; hi < 4; hi++) {
+                                    int ax = x + kH4[hi][0], az = z + kH4[hi][1];
+                                    if (fsolid(ax, y, az) && fair(ax, y + 1, az)) {
+                                        double sc = std::hypot((double)(x - px), (double)(z - pz)) + std::abs(y - py) * 1.4;
+                                        if (sc < best_sc) {
+                                            best_sc = sc;
+                                            lx_ = x; ly_ = y; lz_ = z;
+                                            sx_ = ax; sy_ = y; sz_ = az;
+                                            has_lava_spot_ = true;
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (!has_lava_spot_) {
+                debug_state_ = u8"搜寻黑曜石/岩浆";
+                return std::make_shared<TimeoutWanderTask>("obsidian");
+            }
+        }
+        // Choose dry standing spot 2.0-3.8 blocks from (sx_, sy_, sz_)
+        double d_spot = std::sqrt(std::pow(sx_ + 0.5 - g_player.x, 2) +
+                                  std::pow(sy_ + 1.0 - (g_player.y + g_player.eye_height), 2) +
+                                  std::pow(sz_ + 0.5 - g_player.z, 2));
+        if (d_spot > 3.8 || std::hypot(lx_ + 0.5 - g_player.x, lz_ + 0.5 - g_player.z) < 1.3) {
+            int gx = sx_, gy = sy_ + 1, gz = sz_;
+            double best_gd = 1e9;
+            for (int dx = -3; dx <= 3; dx++) {
+                for (int dz = -3; dz <= 3; dz++) {
+                    int tx = sx_ + dx, tz = sz_ + dz;
+                    if (std::hypot((double)(tx - lx_), (double)(tz - lz_)) < 1.6) continue;
+                    double hd = std::hypot((double)dx, (double)dz);
+                    if (hd < 1.0 || hd > 3.2) continue;
+                    for (int dy = 0; dy <= 2; dy++) {
+                        int ty = sy_ + dy;
+                        if (!is_block_solid_support(tx, ty - 1, tz) ||
+                            !is_block_passable_for_place(tx, ty, tz) ||
+                            !is_block_passable_for_place(tx, ty + 1, tz)) continue;
+                        uint16_t tst = g_world.get(tx, ty, tz);
+                        if (tst < g_blockdata.nStates && g_blockdata.states[tst].fluid != 0) continue;
+                        double dd = std::hypot(tx + 0.5 - g_player.x, tz + 0.5 - g_player.z);
+                        if (dd < best_gd) { best_gd = dd; gx = tx; gy = ty; gz = tz; }
+                    }
+                }
+            }
+            ctx.navigate_baritone_to(gx, gy, gz, true, true);
+            debug_state_ = u8"前往岩浆旁浇铸黑曜石";
+            return nullptr;
+        }
+        if (ctx.override_controls) *ctx.override_controls = true;
+        g_baritone.clear_goal();
+        ctx.clear_controls();
+        int wslot = ctx.pull_to_hotbar([](const std::string& n, int) { return n == "water_bucket"; });
+        if (wslot < 0) return std::make_shared<CollectWaterBucketTask>(1);
+        if (g_player.selected_slot != wslot) {
+            g_player.selected_slot = wslot;
+            g_client.send_held_slot(wslot);
+            aim_ticks_ = 0;
+            return nullptr;
+        }
+        if (ctx.hotbar_swap_wait_ticks > 0) { ctx.hotbar_swap_wait_ticks--; return nullptr; }
+        if (ctx.aim_at(sx_ + 0.5, sy_ + 1.0, sz_ + 0.5, 1.5f) && ++aim_ticks_ >= 2) {
+            float vyaw = 0.0f, vpitch = 0.0f;
+            player_vanilla_rot(vyaw, vpitch);
+            g_client.send_use_item(0, vyaw, vpitch);
+            g_client.send_swing();
+            g_hand_swing = 0.001f;
+            pw_x_ = sx_; pw_y_ = sy_ + 1; pw_z_ = sz_;
+            scoop_water_pending_ = true;
+            cast_wait_ticks_ = 14;
+            cast_tries_ = 0;
+            aim_ticks_ = 0;
+            bad_lava_.insert({lx_, ly_, lz_});
+        }
+        debug_state_ = u8"浇水生成黑曜石";
+        return nullptr;
+    }
+    void on_stop(AltoContext& ctx) override { ctx.restore_baritone_break(); }
+
+private:
+    int count_;
+    bool scoop_water_pending_ = false;
+    int cast_wait_ticks_ = 0, cast_tries_ = 0;
+    int pw_x_ = 0, pw_y_ = 0, pw_z_ = 0;
+    bool has_lava_spot_ = false;
+    int lx_ = 0, ly_ = 0, lz_ = 0;
+    int sx_ = 0, sy_ = 0, sz_ = 0;
+    int aim_ticks_ = 0;
+    std::set<std::tuple<int, int, int>> bad_lava_;
+};
+
+class EnterNetherTask : public AltoTask {
+public:
+    EnterNetherTask() = default;
+    bool is_finished(AltoContext&) const override {
+        return g_client.dimension_kind.load() == 1;
+    }
+    bool is_equal(const AltoTask* other) const override {
+        return dynamic_cast<const EnterNetherTask*>(other) != nullptr;
+    }
+    std::string debug_name() const override { return u8"进入下界"; }
+
+protected:
+    void on_start(AltoContext&) override {
+        site_valid_ = false;
+        place_wait_ticks_ = 0;
+        place_fails_ = 0;
+        ignite_wait_ticks_ = 0;
+        ignite_aim_ticks_ = 0;
+        logged_stand_ = false;
+        bad_sites_.clear();
+    }
+
+    static bool is_obsidian_at(int x, int y, int z) {
+        const std::string* pn = g_blockdata.name_of(g_world.get(x, y, z));
+        return pn && *pn == "obsidian";
+    }
+    static bool is_portal_at(int x, int y, int z) {
+        const std::string* pn = g_blockdata.name_of(g_world.get(x, y, z));
+        return pn && *pn == "nether_portal";
+    }
+
+    void frame_pos(int u, int v, int& ox, int& oy, int& oz) const {
+        int ux = axis_x_ ? 1 : 0;
+        int uz = axis_x_ ? 0 : 1;
+        ox = bx_ + u * ux;
+        oy = by_ + v;
+        oz = bz_ + u * uz;
+    }
+
+    void stand_pos(int u_clamp, int& ox, int& oy, int& oz) const {
+        int ux = axis_x_ ? 1 : 0;
+        int uz = axis_x_ ? 0 : 1;
+        int sx = axis_x_ ? 0 : side_;
+        int sz = axis_x_ ? side_ : 0;
+        ox = bx_ + u_clamp * ux + sx;
+        oy = by_ + 1;
+        oz = bz_ + u_clamp * uz + sz;
+    }
+
+    int count_missing_obsidian() const {
+        static const int kObs[10][2] = {
+            {1,0}, {2,0}, {0,1}, {0,2}, {0,3}, {3,1}, {3,2}, {3,3}, {1,4}, {2,4}
+        };
+        if (!site_valid_) return 10;
+        int miss = 0;
+        for (int i = 0; i < 10; i++) {
+            int fx = 0, fy = 0, fz = 0;
+            frame_pos(kObs[i][0], kObs[i][1], fx, fy, fz);
+            if (!is_obsidian_at(fx, fy, fz)) miss++;
+        }
+        return miss;
+    }
+
+    bool find_flat_portal_site() {
+        int px = (int)std::floor(g_player.x);
+        int py = (int)std::floor(g_player.y + 0.15);
+        int pz = (int)std::floor(g_player.z);
+        bool found = false;
+        double best_sc = 1e18;
+        int b_bx = 0, b_by = 0, b_bz = 0, b_side = 1;
+        bool b_ax = true;
+
+        for (int dy = -3; dy <= 3; dy++) {
+            int by = py - 1 + dy;
+            for (int dx = -10; dx <= 10; dx++) {
+                for (int dz = -10; dz <= 10; dz++) {
+                    int bx = px + dx, bz = pz + dz;
+                    if (bad_sites_.count({bx, by, bz})) continue;
+                    for (int ax = 0; ax < 2; ax++) {
+                        bool axis_x = (ax == 0);
+                        int ux = axis_x ? 1 : 0;
+                        int uz = axis_x ? 0 : 1;
+                        // Support under bottom 2 obsidian and pillars (0,0) and (3,0)
+                        if (!is_block_solid_support(bx + 0 * ux, by, bz + 0 * uz)) continue;
+                        if (!is_block_solid_support(bx + 3 * ux, by, bz + 3 * uz)) continue;
+                        if (!is_block_solid_support(bx + 1 * ux, by - 1, bz + 1 * uz)) continue;
+                        if (!is_block_solid_support(bx + 2 * ux, by - 1, bz + 2 * uz)) continue;
+                        bool bad = false;
+                        int clear_cnt = 0;
+                        for (int u = 0; u <= 3 && !bad; u++) {
+                            for (int v = -1; v <= 5 && !bad; v++) {
+                                int tx = bx + u * ux, ty = by + v, tz = bz + u * uz;
+                                uint16_t st = g_world.get(tx, ty, tz);
+                                if (st < g_blockdata.nStates && g_blockdata.states[st].fluid != 0) { bad = true; break; }
+                                const std::string* pn = g_blockdata.name_of(st);
+                                if (pn && *pn == "bedrock") { bad = true; break; }
+                                if (v >= 1 && v <= 3 && u >= 1 && u <= 2) {
+                                    if (!is_block_passable_for_place(tx, ty, tz)) clear_cnt++;
+                                }
+                                if ((u == 0 || u == 3) && v >= 1 && v <= 3) {
+                                    if (!is_block_passable_for_place(tx, ty, tz) && !(pn && *pn == "obsidian")) clear_cnt++;
+                                }
+                                if (v == 4 && (u == 1 || u == 2)) {
+                                    if (!is_block_passable_for_place(tx, ty, tz) && !(pn && *pn == "obsidian")) clear_cnt++;
+                                }
+                            }
+                        }
+                        if (bad) continue;
+                        for (int side : {1, -1}) {
+                            int sx = axis_x ? 0 : side;
+                            int sz = axis_x ? side : 0;
+                            bool front_ok = true;
+                            for (int u = 1; u <= 2; u++) {
+                                int fx = bx + u * ux + sx, fz = bz + u * uz + sz;
+                                if (!is_block_solid_support(fx, by, fz) ||
+                                    !is_block_passable_for_place(fx, by + 1, fz) ||
+                                    !is_block_passable_for_place(fx, by + 2, fz)) {
+                                    front_ok = false; break;
+                                }
+                                uint16_t f1 = g_world.get(fx, by + 1, fz);
+                                if (f1 < g_blockdata.nStates && g_blockdata.states[f1].fluid != 0) { front_ok = false; break; }
+                            }
+                            if (!front_ok) continue;
+                            double sc = std::hypot((double)(bx + 1.5 * ux - px), (double)(bz + 1.5 * uz - pz)) +
+                                        std::abs(dy) * 2.0 + clear_cnt * 4.0;
+                            if (sc < best_sc) {
+                                best_sc = sc;
+                                b_bx = bx; b_by = by; b_bz = bz; b_ax = axis_x; b_side = side;
+                                found = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (found) {
+            bx_ = b_bx; by_ = b_by; bz_ = b_bz; axis_x_ = b_ax; side_ = b_side;
+            site_valid_ = true;
+            log_debug("[ALTO_NETHER] portal_site=(" + std::to_string(bx_) + "," + std::to_string(by_) + "," +
+                      std::to_string(bz_) + ") axis=" + (axis_x_ ? "X" : "Z") + " side=" + std::to_string(side_));
+        }
+        return found;
+    }
+
+    std::shared_ptr<AltoTask> on_tick(AltoContext& ctx) override {
+        if (g_client.dimension_kind.load() == 1) return nullptr;
+
+        // Phase A: Walk into an already-lit nether_portal nearby
+        int ptx = 0, pty = 0, ptz = 0;
+        if (ctx.find_nearby_block("nether_portal", 48, ptx, pty, ptz, nullptr, -16, 24)) {
+            for (int step = 0; step < 24 && is_portal_at(ptx, pty - 1, ptz); step++) pty--;
+            double hd = std::hypot(ptx + 0.5 - g_player.x, ptz + 0.5 - g_player.z);
+            double vdy = std::fabs(g_player.y - (double)pty);
+            if (hd <= 0.45 && vdy <= 1.0) {
+                if (ctx.override_controls) *ctx.override_controls = true;
+                g_baritone.clear_goal();
+                ctx.restore_baritone_break();
+                ctx.clear_controls();
+                if (!logged_stand_) {
+                    logged_stand_ = true;
+                    log_debug("[ALTO_NETHER] standing_in_portal=(" + std::to_string(ptx) + "," +
+                              std::to_string(pty) + "," + std::to_string(ptz) + ")");
+                }
+                debug_state_ = u8"正在穿越下界传送门...";
+            } else if (hd <= 2.2 && vdy <= 1.0 && is_horizontal_line_walkable(g_player.x, g_player.y, g_player.z, ptx + 0.5, (double)pty, ptz + 0.5)) {
+                if (ctx.override_controls) *ctx.override_controls = true;
+                g_baritone.clear_goal();
+                ctx.restore_baritone_break();
+                ctx.walk_toward(ptx + 0.5, ptz + 0.5, false, true);
+                debug_state_ = u8"步入下界传送门";
+            } else {
+                ctx.navigate_baritone_to(ptx, pty, ptz, true, true);
+                debug_state_ = u8"前往下界传送门";
+            }
+            return nullptr;
+        }
+        logged_stand_ = false;
+
+        if (ignite_wait_ticks_ > 0) {
+            ignite_wait_ticks_--;
+            if (ctx.override_controls) *ctx.override_controls = true;
+            g_baritone.clear_goal();
+            ctx.clear_controls();
+            debug_state_ = u8"等待传送门激活...";
+            return nullptr;
+        }
+
+        // Phase B: Gather required obsidian, flint_and_steel, and corner support block
+        int miss_obs = count_missing_obsidian();
+        int have_obs = ctx.count_item_key("obsidian");
+        if (have_obs < miss_obs) {
+            debug_state_ = u8"收集黑曜石 (" + std::to_string(have_obs) + "/" + std::to_string(miss_obs) + ")";
+            return altoclef_get_item_task("obsidian", miss_obs);
+        }
+        if (ctx.count_item_key("flint_and_steel") < 1) {
+            debug_state_ = u8"制作打火石";
+            return altoclef_get_item_task("flint_and_steel", 1);
+        }
+        if (site_valid_) {
+            int cx = 0, cy = 0, cz = 0;
+            frame_pos(0, 4, cx, cy, cz);
+            if (!is_block_solid_support(cx, cy, cz) && have_obs < miss_obs + 1 && AltoContext::count_shelter_blocks() < 1) {
+                debug_state_ = u8"准备搭角垫块";
+                return altoclef_get_item_task("dirt", 2);
+            }
+        } else if (AltoContext::count_shelter_blocks() < 1 && have_obs < 11) {
+            debug_state_ = u8"准备搭角垫块";
+            return altoclef_get_item_task("dirt", 2);
+        }
+
+        // Phase C: Choose flat dry portal site (bottom row sunk into ground -> zero pillaring!)
+        if (!site_valid_) {
+            if (!find_flat_portal_site()) {
+                debug_state_ = u8"寻找平坦位置放置传送门";
+                return std::make_shared<TimeoutWanderTask>(u8"放置传送门");
+            }
+        }
+
+        // Wait for server confirmation on pending placement
+        if (place_wait_ticks_ > 0) {
+            bool ok = pending_is_support_
+                ? is_block_solid_support(pending_x_, pending_y_, pending_z_)
+                : is_obsidian_at(pending_x_, pending_y_, pending_z_);
+            if (ok) {
+                place_wait_ticks_ = 0;
+                place_fails_ = 0;
+            } else {
+                if (ctx.override_controls) *ctx.override_controls = true;
+                g_baritone.clear_goal();
+                ctx.clear_controls();
+                if (--place_wait_ticks_ == 0) {
+                    if (++place_fails_ >= 6) {
+                        bad_sites_.insert({bx_, by_, bz_});
+                        site_valid_ = false;
+                        place_fails_ = 0;
+                    }
+                }
+                debug_state_ = u8"等待传送门方块确认";
+                return nullptr;
+            }
+        }
+
+        // Phase D1: Clear obstructions inside frame & bottom obsidian slots
+        static const int kObsOrder[10][2] = {
+            {1,0}, {2,0}, {0,1}, {0,2}, {0,3}, {3,1}, {3,2}, {3,3}, {1,4}, {2,4}
+        };
+        auto clear_block = [&](int tx, int ty, int tz, int u_hint) -> bool {
+            int stx = 0, sty = 0, stz = 0;
+            stand_pos(std::clamp(u_hint, 1, 2), stx, sty, stz);
+            double cur_d = std::sqrt(std::pow(tx + 0.5 - g_player.x, 2) +
+                                     std::pow(ty + 0.5 - (g_player.y + g_player.eye_height), 2) +
+                                     std::pow(tz + 0.5 - g_player.z, 2));
+            if (cur_d > 3.8 || std::hypot(stx + 0.5 - g_player.x, stz + 0.5 - g_player.z) > 1.8) {
+                ctx.navigate_baritone_to(stx, sty, stz, true, true);
+            } else {
+                if (ctx.override_controls) *ctx.override_controls = true;
+                g_baritone.clear_goal();
+                ctx.clear_controls();
+                const std::string* bn = g_blockdata.name_of(g_world.get(tx, ty, tz));
+                if (bn) ctx.equip_best_tool_for_block(*bn);
+                if (ctx.aim_at(tx + 0.5, ty + 0.5, tz + 0.5, 1.5f) && ctx.bot_mine) {
+                    *ctx.bot_mine = true;
+                }
+            }
+            debug_state_ = u8"清理传送门位置";
+            return true;
+        };
+        for (int i = 0; i < 10; i++) {
+            int u = kObsOrder[i][0], v = kObsOrder[i][1];
+            int fx = 0, fy = 0, fz = 0;
+            frame_pos(u, v, fx, fy, fz);
+            if (!is_obsidian_at(fx, fy, fz) && !is_block_passable_for_place(fx, fy, fz)) {
+                clear_block(fx, fy, fz, u);
+                return nullptr;
+            }
+        }
+        for (int v = 1; v <= 3; v++) {
+            for (int u = 1; u <= 2; u++) {
+                int ix = 0, iy = 0, iz = 0;
+                frame_pos(u, v, ix, iy, iz);
+                if (!is_portal_at(ix, iy, iz) && !is_block_passable_for_place(ix, iy, iz)) {
+                    clear_block(ix, iy, iz, u);
+                    return nullptr;
+                }
+            }
+        }
+
+        // Phase D2: Place missing obsidian blocks bottom-up (with corner support at (0,4))
+        static const int kBuildOrder[11][3] = {
+            {1,0,0}, {2,0,0}, {0,1,0}, {0,2,0}, {0,3,0}, {3,1,0}, {3,2,0}, {3,3,0},
+            {0,4,1}, {1,4,0}, {2,4,0}
+        };
+        for (int i = 0; i < 11; i++) {
+            int u = kBuildOrder[i][0], v = kBuildOrder[i][1];
+            bool is_sup = (kBuildOrder[i][2] != 0);
+            int tx = 0, ty = 0, tz = 0;
+            frame_pos(u, v, tx, ty, tz);
+            if (is_sup ? is_block_solid_support(tx, ty, tz) : is_obsidian_at(tx, ty, tz)) continue;
+
+            int stx = 0, sty = 0, stz = 0;
+            stand_pos(std::clamp(u, 1, 2), stx, sty, stz);
+            if (std::hypot(stx + 0.5 - g_player.x, stz + 0.5 - g_player.z) > 0.65 || std::fabs(g_player.y - (double)sty) > 0.6) {
+                ctx.navigate_baritone_to(stx, sty, stz, true, true);
+                debug_state_ = u8"站位搭建传送门";
+                return nullptr;
+            }
+            if (ctx.override_controls) *ctx.override_controls = true;
+            g_baritone.clear_goal();
+            ctx.clear_controls();
+            int slot = -1;
+            if (is_sup) {
+                slot = ctx.pull_to_hotbar([](const std::string& n, int) {
+                    return n != "obsidian" && is_shelter_block_name(n);
+                });
+                if (slot < 0) slot = ctx.pull_to_hotbar([](const std::string& n, int) { return n == "obsidian"; });
+            } else {
+                slot = ctx.pull_to_hotbar([](const std::string& n, int) { return n == "obsidian"; });
+            }
+            if (slot < 0) return nullptr;
+            if (ctx.try_aimed_place(tx, ty, tz, slot, false)) {
+                pending_x_ = tx; pending_y_ = ty; pending_z_ = tz;
+                pending_is_support_ = is_sup;
+                place_wait_ticks_ = 18;
+            }
+            debug_state_ = u8"搭建下界传送门 (" + std::to_string(10 - count_missing_obsidian()) + "/10)";
+            return nullptr;
+        }
+
+        // Phase E: Frame complete -> ignite bottom inner obsidian top face with flint_and_steel
+        int bot_x = 0, bot_y = 0, bot_z = 0;
+        frame_pos(1, 0, bot_x, bot_y, bot_z);
+        int stx = 0, sty = 0, stz = 0;
+        stand_pos(1, stx, sty, stz);
+        if (std::hypot(stx + 0.5 - g_player.x, stz + 0.5 - g_player.z) > 1.2 || std::fabs(g_player.y - (double)sty) > 0.6) {
+            ignite_aim_ticks_ = 0;
+            ctx.navigate_baritone_to(stx, sty, stz, true, true);
+            debug_state_ = u8"靠近传送门点火";
+            return nullptr;
+        }
+        if (ctx.override_controls) *ctx.override_controls = true;
+        g_baritone.clear_goal();
+        ctx.clear_controls();
+        if (ctx.ksh) *ctx.ksh = false;
+        int fslot = ctx.pull_to_hotbar([](const std::string& n, int) { return n == "flint_and_steel"; });
+        if (fslot < 0) return altoclef_get_item_task("flint_and_steel", 1);
+        if (g_player.selected_slot != fslot) {
+            g_player.selected_slot = fslot;
+            g_client.send_held_slot(fslot);
+            ignite_aim_ticks_ = 0;
+            return nullptr;
+        }
+        if (ctx.hotbar_swap_wait_ticks > 0) {
+            ctx.hotbar_swap_wait_ticks--;
+            return nullptr;
+        }
+        if (ctx.aim_at(bot_x + 0.5, bot_y + 1.0, bot_z + 0.5, 1.5f) && ++ignite_aim_ticks_ >= 2) {
+            g_client.send_place(bot_x, bot_y, bot_z, 1, 0.5f, 1.0f, 0.5f);
+            g_client.send_swing();
+            g_hand_swing = 0.001f;
+            ignite_wait_ticks_ = 24;
+            ignite_aim_ticks_ = 0;
+            log_debug("[ALTO_NETHER] ignited_portal=(" + std::to_string(bot_x) + "," +
+                      std::to_string(bot_y) + "," + std::to_string(bot_z) + ")");
+        }
+        debug_state_ = u8"点燃下界传送门";
+        return nullptr;
+    }
+
+    void on_stop(AltoContext& ctx) override { ctx.restore_baritone_break(); }
+
+private:
+    bool site_valid_ = false;
+    int bx_ = 0, by_ = 64, bz_ = 0, side_ = 1;
+    bool axis_x_ = true;
+    int pending_x_ = 0, pending_y_ = 0, pending_z_ = 0;
+    bool pending_is_support_ = false;
+    int place_wait_ticks_ = 0, place_fails_ = 0;
+    int ignite_wait_ticks_ = 0, ignite_aim_ticks_ = 0;
+    bool logged_stand_ = false;
+    std::set<std::tuple<int, int, int>> bad_sites_;
+};
+
 class MineAndCollectTask : public AltoTask {
 public:
     MineAndCollectTask(std::string key, int count, std::vector<std::string> blocks, altoclef_cat::MiningReq req)
@@ -1507,6 +2364,10 @@ protected:
         if (!ctx.has_mining_req(req_)) {
             debug_state_ = u8"工具不足";
             return std::make_shared<SatisfyMiningRequirementTask>(req_);
+        }
+        if (altoclef_is_nether_only_resource(key_) && g_client.dimension_kind.load() != 1) {
+            debug_state_ = u8"前往下界";
+            return std::make_shared<EnterNetherTask>();
         }
 
         // Check nearby matching dropped items (ignore ambient trash, deep underwater drops, and persist attempts)
@@ -1587,10 +2448,13 @@ protected:
             tgt_ticks_ = 0;
             air_miss_ticks_ = 0;
         }
+        bool is_leaf_target = (key_ == "apple" || key_ == "sapling" || ends_with(key_, "_sapling") ||
+                               key_ == "leaves" || ends_with(key_, "_leaves"));
+        bool is_leaf_drop_target = (key_ == "apple" || key_ == "sapling" || ends_with(key_, "_sapling"));
         if (ctx.last_break_ticks > 0) {
             ctx.last_break_ticks--;
             // Brief settle for server drop spawn before jumping to next block far away
-            if (ctx.last_break_ticks > 12) {
+            if (ctx.last_break_ticks > (is_leaf_target ? 16 : 12)) {
                 if (ctx.override_controls) *ctx.override_controls = true;
                 ctx.clear_controls();
                 debug_state_ = u8"等待掉落 " + key_;
@@ -1624,12 +2488,15 @@ protected:
         }
 
         bool is_log_target = (key_ == "log" || ends_with(key_, "_log"));
+        bool is_nether_deep = (key_ == "ancient_debris");
         bool is_ore_target = (key_ == "raw_iron" || key_ == "coal" || key_ == "diamond" ||
                               key_ == "raw_gold" || key_ == "raw_copper" || key_ == "redstone" ||
-                              key_ == "lapis_lazuli" || key_ == "emerald");
+                              key_ == "lapis_lazuli" || key_ == "emerald" ||
+                              key_ == "ancient_debris" || key_ == "quartz");
         bool is_deep_ore = (key_ == "diamond" || key_ == "raw_gold" ||
-                            key_ == "redstone" || key_ == "lapis_lazuli");
-        int max_tgt_ticks = (is_deep_ore || (has_tgt_ && ty_ < py - 10)) ? 480 : 180;
+                            key_ == "redstone" || key_ == "lapis_lazuli" || is_nether_deep);
+        bool is_hard_block = (key_ == "obsidian" || key_ == "crying_obsidian" || key_ == "ancient_debris");
+        int max_tgt_ticks = is_hard_block ? 600 : ((is_deep_ore || (has_tgt_ && ty_ < py - 10)) ? 480 : 180);
         if (!has_tgt_ || tgt_ticks_ > max_tgt_ticks) {
             if (has_tgt_ && tgt_ticks_ > max_tgt_ticks) blacklist_.insert({tx_, ty_, tz_});
             has_tgt_ = false;
@@ -1645,7 +2512,7 @@ protected:
             auto scan_grid_radius = [&](int radius, int dy_lo, int dy_hi, bool allow_deep_unstraight, bool skip_floating_high, int y_step, double& best_sc) {
                 int x0 = px - radius, x1 = px + radius;
                 int z0 = pz - radius, z1 = pz + radius;
-                int y0 = std::max(-58, py + dy_lo);
+                int y0 = std::max(g_world.minY + 4, py + dy_lo);
                 int y1 = py + dy_hi;
                 if (y1 < y0) return;
                 int min_cx = (x0 - 2) >> 4, max_cx = (x1 + 2) >> 4;
@@ -1751,6 +2618,26 @@ protected:
                     }
                     return false;
                 };
+                auto has_ground_support_near_leaf = [&](int ox, int oy, int oz) -> bool {
+                    for (int dy2 = -4; dy2 <= 1; dy2++) {
+                        int y2 = oy + dy2;
+                        for (int dx2 = -2; dx2 <= 2; dx2++) {
+                            for (int dz2 = -2; dz2 <= 2; dz2++) {
+                                if (dx2 == 0 && dz2 == 0 && dy2 > -2) continue;
+                                int x2 = ox + dx2, z2 = oz + dz2;
+                                if (fast_solid(x2, y2 - 1, z2) &&
+                                    fast_passable(x2, y2, z2) &&
+                                    fast_passable(x2, y2 + 1, z2)) {
+                                    double rdx = (double)ox - (double)x2;
+                                    double rdy = ((double)oy + 0.5) - ((double)y2 + 1.62);
+                                    double rdz = (double)oz - (double)z2;
+                                    if (rdx * rdx + rdy * rdy + rdz * rdz <= 4.15 * 4.15) return true;
+                                }
+                            }
+                        }
+                    }
+                    return false;
+                };
                 auto log_extra_penalty = [&](int ox, int oy, int oz) -> double {
                     if (!is_log_target) return 0.0;
                     double pen = 0.0;
@@ -1805,11 +2692,17 @@ protected:
                                         if (adj_water_trap(x + 1, y, z) || adj_water_trap(x - 1, y, z) ||
                                             adj_water_trap(x, y, z + 1) || adj_water_trap(x, y, z - 1)) continue;
                                     }
+                                    if (is_leaf_target && !has_ground_support_near_leaf(x, y, z)) continue;
                                     double log_pen = log_extra_penalty(x, y, z);
                                     if (log_pen < 0.0) continue;
                                     int dx = x - px;
                                     double sc;
-                                    if (is_deep_ore) {
+                                    if (is_leaf_target) {
+                                        sc = std::hypot((double)dx, (double)dz) +
+                                             std::abs(dy) * 1.4 +
+                                             (dy > 3 ? (dy - 3) * 8.0 : 0.0) +
+                                             (exposed ? 0.0 : 4.0);
+                                    } else if (is_deep_ore) {
                                         sc = std::hypot((double)dx, (double)dz) +
                                              std::abs(dy) * 1.15 +
                                              (exposed ? 0.0 : 8.0) +
@@ -1832,7 +2725,15 @@ protected:
             };
 
             double best_sc = 1e9;
-            if (is_deep_ore) {
+            if (is_nether_deep) {
+                int dy_lo = 6 - py;
+                int dy_hi = (py > 26) ? (24 - py) : 14;
+                if (dy_hi < dy_lo) dy_hi = dy_lo;
+                for (int radius : {32, 56, 76}) {
+                    scan_grid_radius(radius, dy_lo, dy_hi, true, true, 1, best_sc);
+                    if (has_tgt_) break;
+                }
+            } else if (is_deep_ore) {
                 int dy_lo = -58 - py;
                 int dy_hi = (py > 24) ? (32 - py) : 16;
                 if (dy_hi < dy_lo) dy_hi = dy_lo;
@@ -1842,6 +2743,16 @@ protected:
                 }
                 if (!has_tgt_) {
                     scan_grid_radius(76, dy_lo, std::max(dy_lo, (py > 24 ? 32 : py + 16) - py), true, true, 1, best_sc);
+                }
+            } else if (is_leaf_target) {
+                for (int radius : {28, 48}) {
+                    int dy_lo = (radius <= 28) ? -14 : -20;
+                    int dy_hi = (radius <= 28) ? 14 : 24;
+                    scan_grid_radius(radius, dy_lo, dy_hi, false, true, 1, best_sc);
+                    if (has_tgt_) break;
+                }
+                if (!has_tgt_) {
+                    scan_grid_radius(72, -16, 28, false, true, 1, best_sc);
                 }
             } else {
                 for (int radius : {28, 44}) {
@@ -1855,6 +2766,10 @@ protected:
             }
             if (!has_tgt_ && is_log_target) {
                 scan_grid_radius(72, -12, 24, false, false, 2, best_sc);
+            }
+            if (has_tgt_ && g_debug_log_enabled && key_ == "apple") {
+                log_debug("[ALTO_APPLE] target=(" + std::to_string(tx_) + "," + std::to_string(ty_) + "," + std::to_string(tz_) +
+                          ") from=(" + std::to_string(px) + "," + std::to_string(py) + "," + std::to_string(pz) + ")");
             }
             if (has_tgt_ && g_debug_log_enabled && key_ == "diamond") {
                 log_debug("[ALTO_DIA] target=(" + std::to_string(tx_) + "," + std::to_string(ty_) + "," + std::to_string(tz_) +
@@ -1884,7 +2799,7 @@ protected:
         debug_state_ = u8"挖掘 " + altoclef_zh_item_name(key_) + " (" + std::to_string(ctx.count_item_key(key_)) + "/" + std::to_string(count_) + ")";
 
         if (air_miss_ticks_ >= 5 ||
-            (ty_ > py + 3 && bd <= 2.8 && vdy > 2.85 && tgt_ticks_ > 50)) {
+            (!is_leaf_target && ty_ > py + 3 && bd <= 2.8 && vdy > 2.85 && tgt_ticks_ > 50)) {
             blacklist_.insert({tx_, ty_, tz_});
             has_tgt_ = false;
             tgt_ticks_ = 0;
@@ -1893,7 +2808,9 @@ protected:
             return nullptr;
         }
         bool stable_for_mine = (g_player.on_ground || g_player.in_water);
-        bool reach_ok = (cur_3d <= 4.0 && bd <= 3.6 && (ty_ <= py + 2 || (bd <= 2.0 && vdy <= 2.85)));
+        bool reach_ok = is_leaf_target
+            ? (cur_3d <= 4.25 && bd <= 3.6 && ty_ <= py + 4)
+            : (cur_3d <= 4.0 && bd <= 3.6 && (ty_ <= py + 2 || (bd <= 2.2 && vdy <= 3.0)));
         if (stable_for_mine && reach_ok && air_miss_ticks_ < 5) {
             consecutive_plan_fails_ = 0;
             if (ctx.override_controls) *ctx.override_controls = true;
@@ -1905,7 +2822,8 @@ protected:
             if (aimed && !ray.hit) {
                 air_miss_ticks_++;
             } else if (ray.hit) {
-                if (ty_ > py + 2 && (ray.bx != tx_ || ray.by != ty_ || ray.bz != tz_)) {
+                bool hit_is_target = (ray.state < target_mask_.size() && target_mask_[ray.state]);
+                if (ty_ > py + 2 && (ray.bx != tx_ || ray.by != ty_ || ray.bz != tz_) && !hit_is_target) {
                     air_miss_ticks_++;
                 } else {
                     air_miss_ticks_ = 0;
@@ -1918,10 +2836,13 @@ protected:
                     tgt_ticks_ = 0;
                     best_tgt_dist_ = 1e9;
                 } else if (!hit_bn.empty() && air_miss_ticks_ < 5) {
-                    ctx.equip_best_tool_for_block(hit_bn);
+                    ctx.equip_best_tool_for_block(hit_bn, is_leaf_drop_target);
                     if (aimed && ctx.bot_mine) *ctx.bot_mine = true;
                     if (g_debug_log_enabled && (key_ == "log" || ends_with(key_, "_log"))) {
                         log_debug("[ALTO_WOOD] mining=(" + std::to_string(tx_) + "," + std::to_string(ty_) + "," + std::to_string(tz_) + ")");
+                    }
+                    if (g_debug_log_enabled && key_ == "apple") {
+                        log_debug("[ALTO_APPLE] mining=(" + std::to_string(ray.bx) + "," + std::to_string(ray.by) + "," + std::to_string(ray.bz) + ") bn=" + hit_bn);
                     }
                 }
             }
@@ -2059,6 +2980,10 @@ private:
     std::set<std::tuple<int, int, int>> blacklist_;
 };
 
+static std::shared_ptr<AltoTask> make_mine_obsidian_task(int count) {
+    return std::make_shared<MineAndCollectTask>("obsidian", count, std::vector<std::string>{"obsidian"}, altoclef_cat::MiningReq::DIAMOND);
+}
+
 class CollectRecipeResourcesTask : public AltoTask {
 public:
     CollectRecipeResourcesTask(const altoclef_cat::Entry* entry, int target_count)
@@ -2099,6 +3024,12 @@ private:
             if (sk.empty()) continue;
             if (!totals.count(sk)) order.push_back(sk);
             totals[sk] += crafts;
+        }
+        if (g_client.dimension_kind.load() == 0) {
+            for (const auto& k : order) {
+                int req = totals[k];
+                if (ctx.count_item_key(k) < req && !altoclef_needs_nether_recursively(k)) return {k, req};
+            }
         }
         for (const auto& k : order) {
             int req = totals[k];
@@ -2982,6 +3913,10 @@ protected:
         mob_skip_.clear();
     }
     std::shared_ptr<AltoTask> on_tick(AltoContext& ctx) override {
+        if (altoclef_is_nether_only_resource(key_) && g_client.dimension_kind.load() != 1) {
+            debug_state_ = u8"前往下界";
+            return std::make_shared<EnterNetherTask>();
+        }
         // Pickup nearby matching ground drops (ignore ambient trash, deep underwater drops, and persist attempts)
         for (auto it = drop_skip_.begin(); it != drop_skip_.end(); ) {
             if (--(it->second) <= 0) {
@@ -3258,9 +4193,45 @@ altoclef_cat::MiningReq altoclef_infer_block_mining_req(const std::string& bn) {
     return altoclef_cat::MiningReq::HAND;
 }
 
+bool altoclef_is_nether_only_resource(const std::string& raw_key) {
+    std::string key = raw_key;
+    if (key.rfind("minecraft:", 0) == 0) key = key.substr(10);
+    static const std::set<std::string> kNetherOnly = {
+        "ancient_debris", "netherite_scrap", "netherrack", "nether_brick", "nether_bricks",
+        "quartz", "nether_quartz_ore", "nether_gold_ore", "soul_sand", "soul_soil",
+        "glowstone_dust", "glowstone", "magma_block", "blackstone", "basalt",
+        "gilded_blackstone", "crying_obsidian", "nether_wart", "nether_wart_block",
+        "warped_wart_block", "shroomlight", "crimson_stem", "warped_stem",
+        "crimson_hyphae", "warped_hyphae", "crimson_fungus", "warped_fungus",
+        "crimson_roots", "warped_roots", "weeping_vines", "twisting_vines",
+        "crimson_leaves", "warped_leaves", "blaze_rod", "blaze_powder",
+        "magma_cream", "ghast_tear", "wither_skeleton_skull", "quartz_block",
+        "smooth_quartz", "polished_blackstone", "polished_basalt",
+        "crimson_planks", "warped_planks"
+    };
+    return kNetherOnly.count(key) > 0;
+}
+
+bool altoclef_needs_nether_recursively(const std::string& raw_key, int depth) {
+    if (depth > 6) return false;
+    std::string key = raw_key;
+    if (key.rfind("minecraft:", 0) == 0) key = key.substr(10);
+    if (altoclef_is_nether_only_resource(key)) return true;
+    const auto* e = altoclef_cat::find(key);
+    if (!e) return false;
+    if (!e->smelt_input.empty() && altoclef_needs_nether_recursively(e->smelt_input, depth + 1)) return true;
+    for (int i = 0; i < 9; i++) {
+        const std::string& sk = e->recipe_slots[i];
+        if (!sk.empty() && altoclef_needs_nether_recursively(sk, depth + 1)) return true;
+    }
+    return false;
+}
+
 std::shared_ptr<AltoTask> altoclef_get_item_task(const std::string& raw_key, int count) {
     std::string key = raw_key;
     if (key.rfind("minecraft:", 0) == 0) key = key.substr(10);
+    if (key == "water_bucket") return std::make_shared<CollectWaterBucketTask>(count);
+    if (key == "obsidian") return std::make_shared<CollectObsidianTask>(count);
     if (const auto* entry = altoclef_cat::find(key)) {
         return std::make_shared<CataloguedResourceTask>(entry, count);
     }
@@ -3404,7 +4375,13 @@ struct BuildTreeNodeTmp {
 struct TreeBlockCheckCache {
     bool furn_done = false, has_furn = false;
     bool tbl_done = false, has_tbl = false;
+    bool portal_done = false, has_portal = false;
 };
+
+static BuildTreeNodeTmp make_enter_nether_tree_node(int depth, int max_depth, AltoContext& ctx,
+                                                    std::set<std::string>& visiting,
+                                                    AltoWorkloadMetrics& metrics,
+                                                    TreeBlockCheckCache& bcache);
 
 static BuildTreeNodeTmp build_tree_node_rec(const std::string& raw_key, int count, int depth, int max_depth,
                                             AltoContext& ctx, std::set<std::string>& visiting,
@@ -3436,6 +4413,13 @@ static BuildTreeNodeTmp build_tree_node_rec(const std::string& raw_key, int coun
         float unit = estimate_mine_unit_sec(key, metrics.needs_deep_mine, metrics.needs_nether);
         res.data.eta_sec = estimate_mine_base_sec(key) + unit * (float)need_rem;
         metrics.rem_mine_blocks += need_rem;
+        if (altoclef_is_nether_only_resource(key) && g_client.dimension_kind.load() != 1 && depth < max_depth && !visiting.count("__enter_nether__")) {
+            metrics.needs_nether = true;
+            visiting.insert("__enter_nether__");
+            res.children.push_back(make_enter_nether_tree_node(depth + 1, max_depth, ctx, visiting, metrics, bcache));
+            visiting.erase("__enter_nether__");
+            res.data.eta_sec += res.children.back().data.eta_sec;
+        }
         return res;
     }
 
@@ -3466,11 +4450,24 @@ static BuildTreeNodeTmp build_tree_node_rec(const std::string& raw_key, int coun
         } else if (e->req == altoclef_cat::MiningReq::DIAMOND && !ctx.has_mining_req(e->req)) {
             res.children.push_back(build_tree_node_rec("diamond_pickaxe", 1, depth + 1, max_depth, ctx, visiting, metrics, bcache));
         }
+        if (altoclef_is_nether_only_resource(e->name) && g_client.dimension_kind.load() != 1 && !visiting.count("__enter_nether__")) {
+            metrics.needs_nether = true;
+            visiting.insert("__enter_nether__");
+            res.children.push_back(make_enter_nether_tree_node(depth + 1, max_depth, ctx, visiting, metrics, bcache));
+            visiting.erase("__enter_nether__");
+        }
     } else if (e->kind == altoclef_cat::ResourceKind::MOB_DROP) {
         res.data.action_zh = std::string(u8"狩猎 ") + altoclef_zh_mob_name(e->mob_entity);
         self_eta = 28.0f * (float)need_rem;
         metrics.rem_mob_kills += need_rem;
-        if (e->name == "blaze_rod" || e->mob_entity == "blaze") metrics.needs_nether = true;
+        if (altoclef_is_nether_only_resource(e->name) || e->name == "blaze_rod" || e->mob_entity == "blaze") {
+            metrics.needs_nether = true;
+            if (g_client.dimension_kind.load() != 1 && !visiting.count("__enter_nether__")) {
+                visiting.insert("__enter_nether__");
+                res.children.push_back(make_enter_nether_tree_node(depth + 1, max_depth, ctx, visiting, metrics, bcache));
+                visiting.erase("__enter_nether__");
+            }
+        }
     } else if (e->kind == altoclef_cat::ResourceKind::SMELT) {
         res.data.action_zh = u8"熔炉熔炼";
         self_eta = 8.0f + 10.0f * (float)need_rem;
@@ -3528,6 +4525,39 @@ static BuildTreeNodeTmp build_tree_node_rec(const std::string& raw_key, int coun
     }
     res.data.eta_sec = self_eta + child_sum;
     return res;
+}
+
+static BuildTreeNodeTmp make_enter_nether_tree_node(int depth, int max_depth, AltoContext& ctx,
+                                                    std::set<std::string>& visiting,
+                                                    AltoWorkloadMetrics& metrics,
+                                                    TreeBlockCheckCache& bcache) {
+    BuildTreeNodeTmp n;
+    n.key = "__enter_nether__";
+    n.data.depth = depth;
+    n.data.item_id = altoclef_item_id_for_key("obsidian");
+    n.data.title_zh = u8"进入下界 (下界传送门)";
+    if (!bcache.portal_done) {
+        int px = 0, py = 0, pz = 0;
+        bcache.has_portal = ctx.find_nearby_block("nether_portal", 48, px, py, pz, nullptr, -16, 24);
+        bcache.portal_done = true;
+    }
+    if (bcache.has_portal) {
+        n.data.action_zh = u8"穿越已有传送门";
+        n.data.progress_zh = u8"传送门就绪";
+        n.data.eta_sec = 15.0f;
+    } else {
+        n.data.action_zh = u8"搭建下界传送门";
+        n.data.progress_zh = u8"未进入下界";
+        n.data.eta_sec = 30.0f;
+        if (depth < max_depth) {
+            n.children.push_back(build_tree_node_rec("obsidian", 10, depth + 1, max_depth, ctx, visiting, metrics, bcache));
+            n.children.push_back(build_tree_node_rec("flint_and_steel", 1, depth + 1, max_depth, ctx, visiting, metrics, bcache));
+            for (const auto& ch : n.children) {
+                if (ch.data.status != TaskNodeStatus::DONE) n.data.eta_sec += ch.data.eta_sec;
+            }
+        }
+    }
+    return n;
 }
 
 static bool mark_active_branch(BuildTreeNodeTmp& node, double live_baritone_eta) {
@@ -3611,8 +4641,22 @@ static void append_tree_rec(const std::string& key, int count, int depth, int ma
         else if (e->req == altoclef_cat::MiningReq::STONE) append_tree_rec("stone_pickaxe", 1, depth + 1, max_depth, visiting, out);
         else if (e->req == altoclef_cat::MiningReq::IRON) append_tree_rec("iron_pickaxe", 1, depth + 1, max_depth, visiting, out);
         else if (e->req == altoclef_cat::MiningReq::DIAMOND) append_tree_rec("diamond_pickaxe", 1, depth + 1, max_depth, visiting, out);
+        if (altoclef_is_nether_only_resource(e->name) && g_client.dimension_kind.load() != 1 && !visiting.count("__enter_nether__")) {
+            visiting.insert("__enter_nether__");
+            out.push_back(indent + u8"  - 进入下界 [下界传送门]");
+            append_tree_rec("obsidian", 10, depth + 2, max_depth, visiting, out);
+            append_tree_rec("flint_and_steel", 1, depth + 2, max_depth, visiting, out);
+            visiting.erase("__enter_nether__");
+        }
     } else if (e->kind == altoclef_cat::ResourceKind::MOB_DROP) {
         out.push_back(indent + "- " + zh + " x" + std::to_string(count) + u8" [击杀 " + altoclef_zh_mob_name(e->mob_entity) + "]");
+        if (altoclef_is_nether_only_resource(e->name) && g_client.dimension_kind.load() != 1 && !visiting.count("__enter_nether__")) {
+            visiting.insert("__enter_nether__");
+            out.push_back(indent + u8"  - 进入下界 [下界传送门]");
+            append_tree_rec("obsidian", 10, depth + 2, max_depth, visiting, out);
+            append_tree_rec("flint_and_steel", 1, depth + 2, max_depth, visiting, out);
+            visiting.erase("__enter_nether__");
+        }
     } else if (e->kind == altoclef_cat::ResourceKind::SMELT) {
         out.push_back(indent + "- " + zh + " x" + std::to_string(count) + u8" [熔炉熔炼]");
         append_tree_rec(e->smelt_input, count, depth + 1, max_depth, visiting, out);
