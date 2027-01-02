@@ -313,7 +313,7 @@ def rel(p: Path) -> str:
     return os.path.relpath(p, ROOT).replace("\\", "/")
 
 
-def package_apk(sdk: Path, jdk_bin: Path, so_map: dict[str, Path]):
+def package_apk(sdk: Path, jdk_bin: Path, so_map: dict[str, Path], out_apk: Path = FINAL_APK, compress_libs: bool = False):
     t0 = time.time()
     bt_dir = newest_dir(sdk / "build-tools")
     plat_dir = newest_dir(sdk / "platforms")
@@ -348,12 +348,25 @@ def package_apk(sdk: Path, jdk_bin: Path, so_map: dict[str, Path]):
     print("[apk] aapt2 compile ...")
     run([str(aapt2), "compile", "--dir", rel(ANDROID_DIR / "res"), "-o", rel(res_flat)])
 
+    manifest_path = ANDROID_DIR / "AndroidManifest.xml"
+    if compress_libs:
+        manifest_text = manifest_path.read_text(encoding="utf-8")
+        if "android:extractNativeLibs" not in manifest_text:
+            manifest_text = re.sub(
+                r"<application\b",
+                '<application\n        android:extractNativeLibs="true"',
+                manifest_text,
+                count=1,
+            )
+        manifest_path = stage / "AndroidManifest.xml"
+        manifest_path.write_text(manifest_text, encoding="utf-8")
+
     base_apk = stage / "base.apk"
     print("[apk] aapt2 link ...")
     run([
         str(aapt2), "link",
         "-I", str(android_jar),
-        "--manifest", rel(ANDROID_DIR / "AndroidManifest.xml"),
+        "--manifest", rel(manifest_path),
         "--java", rel(gen_dir),
         "--auto-add-overlay",
         "-o", rel(base_apk),
@@ -390,8 +403,12 @@ def package_apk(sdk: Path, jdk_bin: Path, so_map: dict[str, Path]):
             zout.writestr(info, data)
         zout.write(dex_dir / "classes.dex", "classes.dex", compress_type=zipfile.ZIP_DEFLATED)
         for abi, so_path in so_map.items():
-            # Store .so uncompressed for Android direct mmap & page alignment
-            zout.write(so_path, f"lib/{abi}/libmc_native.so", compress_type=zipfile.ZIP_STORED)
+            if compress_libs:
+                # Deflate .so for smaller download; requires android:extractNativeLibs="true"
+                zout.write(so_path, f"lib/{abi}/libmc_native.so", compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
+            else:
+                # Store .so uncompressed for Android direct mmap & page alignment
+                zout.write(so_path, f"lib/{abi}/libmc_native.so", compress_type=zipfile.ZIP_STORED)
         # Store assets_pack.bin uncompressed so AAssetManager_open(AASSET_MODE_BUFFER) is zero-copy!
         zout.write(PACK_BIN, "assets/assets_pack.bin", compress_type=zipfile.ZIP_STORED)
 
@@ -421,14 +438,14 @@ def package_apk(sdk: Path, jdk_bin: Path, so_map: dict[str, Path]):
         "--ks-pass", "pass:android",
         "--ks-key-alias", "androiddebugkey",
         "--key-pass", "pass:android",
-        "--out", rel(FINAL_APK),
+        "--out", rel(out_apk),
         rel(aligned),
     ], env=java_env)
 
     print("[apk] apksigner verify ...")
-    v = run([str(apksigner), "verify", "--verbose", rel(FINAL_APK)], env=java_env)
-    mb = FINAL_APK.stat().st_size / (1024 * 1024)
-    print(f"[apk] SUCCESS in {time.time() - t0:.1f}s -> {FINAL_APK} ({mb:.2f} MB)")
+    v = run([str(apksigner), "verify", "--verbose", rel(out_apk)], env=java_env)
+    mb = out_apk.stat().st_size / (1024 * 1024)
+    print(f"[apk] SUCCESS in {time.time() - t0:.1f}s -> {out_apk} ({mb:.2f} MB)")
     for line in v.stdout.splitlines()[:6]:
         print("  " + line)
 
@@ -438,7 +455,13 @@ def main():
     parser.add_argument("--abi", choices=["both", "arm64-v8a", "x86_64"], default="both")
     parser.add_argument("--jobs", type=int, default=max(2, os.cpu_count() or 4))
     parser.add_argument("--no-embed-server", action="store_true", help="Do not link embedded Pumpkin server even if available")
+    parser.add_argument("--out", default=None, help="Output APK path (default: mc_native-android.apk)")
+    parser.add_argument("--compress-libs", action="store_true", help="Deflate native .so libs and inject extractNativeLibs=true")
     args = parser.parse_args()
+
+    out_apk = Path(args.out) if args.out else FINAL_APK
+    if not out_apk.is_absolute():
+        out_apk = ROOT / out_apk
 
     sdk = find_sdk()
     ndk_dir = newest_dir(sdk / "ndk")
@@ -457,7 +480,7 @@ def main():
     for abi in abis:
         so_map[abi] = build_abi(abi, ndk_bin, args.jobs, embed_server=not args.no_embed_server)
 
-    package_apk(sdk, jdk_bin, so_map)
+    package_apk(sdk, jdk_bin, so_map, out_apk=out_apk, compress_libs=args.compress_libs)
 
 
 if __name__ == "__main__":

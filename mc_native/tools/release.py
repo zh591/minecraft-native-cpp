@@ -36,6 +36,7 @@ PUMPKIN_DIR = MC_NATIVE / "third_party" / "pumpkin"
 PATCH_FILE = MC_NATIVE / "third_party" / "pumpkin_embed_patch" / "pumpkin_changes.patch"
 EXE_FILE = ROOT / "mc_native_standalone.exe"
 APK_FILE = ROOT / "mc_native-android.apk"
+APK_ARM64_FILE = ROOT / "mc_native-android-arm64.apk"
 LOCAL_CFG = ROOT / "r2_release.local.ini"
 UPLOADER_MJS = TOOLS_DIR / "r2_upload.mjs"
 
@@ -118,11 +119,15 @@ def git_commit_and_push(message: str) -> None:
     print(f"[GIT] Pushed to {GITHUB_REPO_URL}")
 
 
-def build_index_html(exe_bytes: int, apk_bytes: int, commit_sha: str, build_time: str) -> str:
+def build_index_html(exe_bytes: int, apk_bytes: int, commit_sha: str, build_time: str, apk_arm64_bytes: int = 0) -> str:
     exe_mb = f"{exe_bytes / 1048576:.2f} MB"
     apk_mb = f"{apk_bytes / 1048576:.2f} MB"
     sha_esc = html.escape(commit_sha)
     time_esc = html.escape(build_time)
+    arm64_card = ""
+    if apk_arm64_bytes > 0:
+        arm64_mb = f"{apk_arm64_bytes / 1048576:.2f} MB"
+        arm64_card = f'<div class="card"><div><h2>Android 真机精简版（推荐）</h2><small>mc_native-android-arm64.apk · {arm64_mb}<br>仅含手机 arm64-v8a 并压缩封装，功能与完整版完全一致（含单人服务端与全部资源）</small></div><a class="btn" href="/mc_native-android-arm64.apk">下载精简 APK</a></div>\n'
     return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -153,7 +158,7 @@ footer a{{color:#8ab4f8;text-decoration:none}}
 <p class="sub">支持 Java 版 26.2 ~ 26.4 · 原生 C++17 / OpenGL · 内嵌 Pumpkin 单人服务端 · 内置寻路与自动化</p>
 <div class="meta">当前构建：<code>{sha_esc}</code> · 更新时间：{time_esc}</div>
 <div class="card"><div><h2>Windows 单文件版</h2><small>mc_native_standalone.exe · {exe_mb}<br>内含全部资源与单人服务端，下载后双击即玩</small></div><a class="btn" href="/mc_native_standalone.exe">下载 EXE</a></div>
-<div class="card"><div><h2>Android 安装包</h2><small>mc_native-android.apk · {apk_mb}<br>含 arm64-v8a / x86_64 与全部资源，适配触控操作</small></div><a class="btn" href="/mc_native-android.apk">下载 APK</a></div>
+{arm64_card}<div class="card"><div><h2>Android 全架构版</h2><small>mc_native-android.apk · {apk_mb}<br>含 arm64-v8a / x86_64（兼容模拟器）与全部资源，未压缩直载</small></div><a class="btn" href="/mc_native-android.apk">下载 APK</a></div>
 <footer>源码：<a href="{GITHUB_REPO_URL}">github.com/zh591/minecraft-native-cpp</a> · 由 Cloudflare R2 与边缘节点加速分发</footer>
 </div>
 </body>
@@ -182,7 +187,7 @@ def purge_cf_cache(api_token: str, zone_id: str, urls: list[str]) -> None:
         print(f"[WARN] Cache purge HTTP {e.code}: {e.read().decode('utf-8', errors='replace')[:300]}")
 
 
-def upload_to_r2(file_cfg: dict[str, str], skip_index: bool) -> None:
+def upload_to_r2(file_cfg: dict[str, str], skip_index: bool, only_files: set[str] | None = None) -> None:
     access_key = get_cfg("R2_ACCESS_KEY_ID", file_cfg)
     secret_key = get_cfg("R2_SECRET_ACCESS_KEY", file_cfg)
     session_token = get_cfg("R2_SESSION_TOKEN", file_cfg)
@@ -191,14 +196,34 @@ def upload_to_r2(file_cfg: dict[str, str], skip_index: bool) -> None:
     zone_id = get_cfg("CF_ZONE_ID", file_cfg, CF_ZONE_ID)
     cf_token = get_cfg("CF_API_TOKEN", file_cfg)
 
+    if only_files is None:
+        selected = {"exe", "apk"}
+        if APK_ARM64_FILE.is_file():
+            selected.add("arm64")
+        if not skip_index:
+            selected.add("index")
+    else:
+        selected = set(only_files)
+        if skip_index:
+            selected.discard("index")
+
     if not access_key or not secret_key:
         print(
             "[ERROR] Missing R2 credentials. Set R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY "
             f"in environment variables or {LOCAL_CFG.name} (git-ignored)."
         )
         sys.exit(3)
-    if not EXE_FILE.is_file() or not APK_FILE.is_file():
-        print("[ERROR] Missing mc_native_standalone.exe or mc_native-android.apk. Run with --build first.")
+    if "exe" in selected and not EXE_FILE.is_file():
+        print("[ERROR] Missing mc_native_standalone.exe. Run with --build first.")
+        sys.exit(4)
+    if "apk" in selected and not APK_FILE.is_file():
+        print("[ERROR] Missing mc_native-android.apk. Run with --build first.")
+        sys.exit(4)
+    if "arm64" in selected and not APK_ARM64_FILE.is_file():
+        print("[ERROR] Missing mc_native-android-arm64.apk. Build it first.")
+        sys.exit(4)
+    if "index" in selected and (not EXE_FILE.is_file() or not APK_FILE.is_file()):
+        print("[ERROR] Missing mc_native_standalone.exe or mc_native-android.apk needed for index.html.")
         sys.exit(4)
 
     env = os.environ.copy()
@@ -211,18 +236,21 @@ def upload_to_r2(file_cfg: dict[str, str], skip_index: bool) -> None:
     else:
         env.pop("R2_SESSION_TOKEN", None)
 
-    specs = [
-        f"{EXE_FILE}|mc_native_standalone.exe|application/vnd.microsoft.portable-executable",
-        f"{APK_FILE}|mc_native-android.apk|application/vnd.android.package-archive",
-    ]
-    purge_urls = [
-        f"{PUBLIC_BASE}/mc_native_standalone.exe",
-        f"{PUBLIC_BASE}/mc_native-android.apk",
-    ]
+    specs: list[str] = []
+    purge_urls: list[str] = []
+    if "exe" in selected:
+        specs.append(f"{EXE_FILE}|mc_native_standalone.exe|application/vnd.microsoft.portable-executable")
+        purge_urls.append(f"{PUBLIC_BASE}/mc_native_standalone.exe")
+    if "apk" in selected:
+        specs.append(f"{APK_FILE}|mc_native-android.apk|application/vnd.android.package-archive")
+        purge_urls.append(f"{PUBLIC_BASE}/mc_native-android.apk")
+    if "arm64" in selected:
+        specs.append(f"{APK_ARM64_FILE}|mc_native-android-arm64.apk|application/vnd.android.package-archive")
+        purge_urls.append(f"{PUBLIC_BASE}/mc_native-android-arm64.apk")
 
     tmp_index: Path | None = None
     try:
-        if not skip_index:
+        if "index" in selected:
             try:
                 sha = subprocess.check_output(
                     ["git", "rev-parse", "--short", "HEAD"], cwd=str(ROOT), text=True
@@ -230,7 +258,14 @@ def upload_to_r2(file_cfg: dict[str, str], skip_index: bool) -> None:
             except Exception:
                 sha = "local"
             ts = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
-            html_str = build_index_html(EXE_FILE.stat().st_size, APK_FILE.stat().st_size, sha, ts)
+            arm64_bytes = APK_ARM64_FILE.stat().st_size if APK_ARM64_FILE.is_file() else 0
+            html_str = build_index_html(
+                EXE_FILE.stat().st_size,
+                APK_FILE.stat().st_size,
+                sha,
+                ts,
+                apk_arm64_bytes=arm64_bytes,
+            )
             fd, name = tempfile.mkstemp(prefix="mc_index_", suffix=".html")
             os.close(fd)
             tmp_index = Path(name)
@@ -238,6 +273,9 @@ def upload_to_r2(file_cfg: dict[str, str], skip_index: bool) -> None:
             specs.append(f"{tmp_index}|index.html|text/html; charset=utf-8")
             purge_urls.extend([f"{PUBLIC_BASE}/", f"{PUBLIC_BASE}/index.html"])
 
+        if not specs:
+            print("[R2] Nothing selected to upload")
+            return
         run(["node", str(UPLOADER_MJS), *specs], env=env)
     finally:
         if tmp_index and tmp_index.exists():
@@ -252,13 +290,23 @@ def upload_to_r2(file_cfg: dict[str, str], skip_index: bool) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description="Build, push to GitHub, upload to R2, and purge Cloudflare cache.")
     ap.add_argument("-m", "--message", default=None, help="Git commit message")
-    ap.add_argument("--build", action="store_true", help="Build both Windows EXEs and Android APK first")
+    ap.add_argument("--build", action="store_true", help="Build both Windows EXEs and Android APKs first")
     ap.add_argument("--build-win", action="store_true", help="Build Windows EXEs first")
-    ap.add_argument("--build-android", action="store_true", help="Build Android APK first")
+    ap.add_argument("--build-android", action="store_true", help="Build Android APKs (dual-ABI + compact arm64) first")
     ap.add_argument("--skip-git", action="store_true", help="Skip git commit and push")
     ap.add_argument("--skip-r2", action="store_true", help="Skip R2 upload and cache purge")
     ap.add_argument("--skip-index", action="store_true", help="Skip regenerating/uploading index.html")
+    ap.add_argument("--only-files", default=None, help="Comma-separated subset of exe,apk,arm64,index to upload")
     args = ap.parse_args()
+
+    only_files: set[str] | None = None
+    if args.only_files:
+        valid = {"exe", "apk", "arm64", "index"}
+        only_files = {x.strip().lower() for x in args.only_files.split(",") if x.strip()}
+        unknown = only_files - valid
+        if unknown:
+            print(f"[ERROR] Unknown --only-files key(s): {', '.join(sorted(unknown))} (valid: exe,apk,arm64,index)")
+            sys.exit(5)
 
     refresh_pumpkin_patch()
 
@@ -266,13 +314,20 @@ def main() -> None:
         run([sys.executable, str(MC_NATIVE / "build.py")])
     if args.build or args.build_android:
         run([sys.executable, str(MC_NATIVE / "build_android.py")])
+        run([
+            sys.executable,
+            str(MC_NATIVE / "build_android.py"),
+            "--abi", "arm64-v8a",
+            "--compress-libs",
+            "--out", "mc_native-android-arm64.apk",
+        ])
 
     if not args.skip_git:
         msg = args.message or f"Release {dt.datetime.now().strftime('%Y-%m-%d %H:%M')}"
         git_commit_and_push(msg)
 
     if not args.skip_r2:
-        upload_to_r2(load_local_config(), args.skip_index)
+        upload_to_r2(load_local_config(), args.skip_index, only_files=only_files)
 
     print("[ALL DONE]")
 
