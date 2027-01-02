@@ -239,6 +239,58 @@ index 78b93e3..0c96aae 100644
          let path = Self::path();
          if let Some(parent) = path.parent()
              && let Err(error) = fs::create_dir_all(parent)
+diff --git a/crates/pumpkin/src/entity/living.rs b/crates/pumpkin/src/entity/living.rs
+index 2d45188..cc1f433 100644
+--- a/crates/pumpkin/src/entity/living.rs
++++ b/crates/pumpkin/src/entity/living.rs
+@@ -3219,14 +3219,13 @@ impl EntityBase for LivingEntity {
+                 // respawn. Removing one here breaks reconnecting while dead.
+                 return;
+             }
+-            // Only send death particles once (on the exact tick death_time reaches 20)
+-            // and then remove the entity, preventing entity_event spam.
+-            if time == 20 && !self.entity.removed.swap(true, Ordering::Relaxed) {
+-                self.entity.world.load().send_entity_status(
+-                    &self.entity,
+-                    EntityStatus::Death,
+-                    Some(ActorEventID::Death),
+-                );
++            // Send poof/death particles once (when death_time reaches 20)
++            // and then remove the entity, without re-triggering death.
++            if time >= 20 && !self.entity.removed.swap(true, Ordering::Relaxed) {
++                self.entity
++                    .world
++                    .load()
++                    .send_entity_status(&self.entity, EntityStatus::Poof, None);
+                 self.entity.remove();
+             }
+         }
+diff --git a/crates/pumpkin/src/entity/player.rs b/crates/pumpkin/src/entity/player.rs
+index 501aa80..7bd6fce 100644
+--- a/crates/pumpkin/src/entity/player.rs
++++ b/crates/pumpkin/src/entity/player.rs
+@@ -1160,7 +1160,7 @@ impl Player {
+ 
+         let base_damage = self
+             .living_entity
+-            .get_attribute_value(&Attributes::ATTACK_DAMAGE);
++            .get_attribute_base(&Attributes::ATTACK_DAMAGE);
+         let base_attack_speed = 4.0;
+ 
+         let mut damage_multiplier = 1.0;
+@@ -1171,11 +1171,7 @@ impl Player {
+ 
+         {
+             let stack = &item_stack;
+-            if stack.is_empty() {
+-                // Vanilla fist: base_attack_damage = -1.0, base_attack_speed = -2.4
+-                add_damage = -1.0;
+-                add_speed = -2.4;
+-            } else if let Some(modifiers) = stack.get_data_component::<AttributeModifiersImpl>() {
++            if let Some(modifiers) = stack.get_data_component::<AttributeModifiersImpl>() {
+                 for item_mod in modifiers.attribute_modifiers.iter() {
+                     if item_mod.operation == Operation::AddValue {
+                         if item_mod.id == "minecraft:base_attack_damage" {
 diff --git a/crates/pumpkin/src/lib.rs b/crates/pumpkin/src/lib.rs
 index b118726..f5d86cd 100644
 --- a/crates/pumpkin/src/lib.rs
@@ -504,3 +556,50 @@ index ae45c2b..08adb0a 100644
                      break 'ticker;
                  }
              }
+diff --git a/crates/pumpkin/src/world/entity_tracker.rs b/crates/pumpkin/src/world/entity_tracker.rs
+index fe65794..0b5d11e 100644
+--- a/crates/pumpkin/src/world/entity_tracker.rs
++++ b/crates/pumpkin/src/world/entity_tracker.rs
+@@ -533,6 +533,12 @@ impl EntityTracker {
+ 
+         if let Some((_, tracked)) = self.entity_map.remove(&entity_id) {
+             tracked.broadcast_removed(world);
++        } else {
++            world.broadcast_to_chunk_editioned(
++                entity.get_entity().chunk_pos.load(),
++                &CRemoveEntities::new(&[entity_id.into()]),
++                &CRemoveActor::new(VarLong(i64::from(entity_id))),
++            );
+         }
+     }
+ 
+diff --git a/crates/pumpkin/src/world/mod.rs b/crates/pumpkin/src/world/mod.rs
+index 53187e7..df47c7a 100644
+--- a/crates/pumpkin/src/world/mod.rs
++++ b/crates/pumpkin/src/world/mod.rs
+@@ -4721,7 +4721,8 @@ impl World {
+                         // stale data.
+                         base_entity.velocity.store(Vector3::default());
+ 
+-                        player.client.enqueue_spawn_packet(&entity);
++                        world.spawn_state.load().add_entity(&world, entity.as_ref());
++                        world.entity_tracker.add_entity(&entity, &world);
+                         player.try_restore_vehicle(&entity);
+                         entities_to_add.push(entity);
+                     }
+@@ -4735,12 +4736,12 @@ impl World {
+                     }
+                 } else {
+                     // The chunk's entities are already live (another watcher loaded
+-                    // them). Just send this player the spawn packets for the live
+-                    // entities currently in this chunk.
++                    // them). Let the entity tracker send spawn packets for live
++                    // entities in range and restore any vehicle association.
++                    world.entity_tracker.update_player_position(&player, &world);
+                     for entity in world.entities.load().iter() {
+                         let base_entity = entity.get_entity();
+                         if base_entity.chunk_pos.load() == position {
+-                            player.client.enqueue_spawn_packet(entity);
+                             player.try_restore_vehicle(entity);
+                         }
+                     }

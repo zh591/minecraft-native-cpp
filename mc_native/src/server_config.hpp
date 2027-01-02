@@ -1,5 +1,6 @@
 #pragma once
 // Persistent client startup config (mc_client.ini) and saved multiplayer server list (servers_native.txt).
+#include "protocol_version.hpp"
 #include <cstdlib>
 #include <fstream>
 #include <string>
@@ -17,7 +18,7 @@ struct ClientConfig {
     std::string last_server = "127.0.0.1:25565";
     std::string last_user = "Steve";
     std::string last_login_cmd;
-    int protocol_override = 0; // 0=Auto, 776=26.2, 777=26.3, 778=26.4
+    int protocol_override = 0; // 0=Auto, else mc_proto::ProtocolProfile::protocol_version
     std::vector<ServerEntry> servers;
 
     static std::string trim(const std::string& s) {
@@ -98,7 +99,7 @@ struct ClientConfig {
             } else if (k == "protocol") {
                 try {
                     int pv = std::stoi(v);
-                    if (pv == 0 || pv == 776 || pv == 777 || pv == 778) protocol_override = pv;
+                    if (pv == 0 || mc_proto::is_supported_protocol(pv)) protocol_override = pv;
                 } catch (...) {}
             } else if (k == "password") {
                 legacy_pw = v;

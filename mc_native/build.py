@@ -26,6 +26,7 @@ WINDRES = DEFAULT_WIN_WINDRES if (IS_WIN and Path(DEFAULT_WIN_WINDRES).is_file()
 
 CPP_UNITS = [
     "main.cpp",
+    "headless_tests.cpp",
     "pathfinder.cpp",
     "altoclef.cpp",
     "altoclef_tasks.cpp",
@@ -34,9 +35,16 @@ CPP_UNITS = [
     "automation_bridge.cpp",
     "menu_ui.cpp",
     "input_wndproc.cpp",
+    "ui_click_handlers.cpp",
     "game_tick.cpp",
     "world_render.cpp",
-    "hud_and_inventory.cpp",
+    "hud_render.cpp",
+    "inventory_ui.cpp",
+    "entity_renderer.cpp",
+    "mesher.cpp",
+    "client_conn.cpp",
+    "client_chunks_items.cpp",
+    "client_play_packets.cpp",
 ]
 if not IS_WIN:
     CPP_UNITS.append("platform_linux.cpp")

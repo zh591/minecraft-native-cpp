@@ -20,5 +20,19 @@ void on_mouse_wheel(int delta);
 #ifdef _WIN32
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 #endif
+
+// Shared helpers & UI click/scroll handlers (implemented in ui_click_handlers.cpp)
+void plat_set_capture();
+void plat_release_capture();
+void submit_meteor_picker_confirm();
 bool place_recipe_into_container(int recipe_idx, bool shift_max);
 void perform_right_click_action(bool is_repeat);
+
+bool handle_overlay_close_click(int mx, int my);
+void handle_death_screen_lbutton_down(int mx, int my);
+void handle_chat_lbutton_down(int mx, int my);
+void handle_meteor_lbutton_down(int mx, int my);
+void handle_inventory_lbutton_down(int mx, int my);
+void handle_menu_lbutton_down(int mx, int my);
+void handle_inventory_rbutton_down(int mx, int my);
+bool handle_ui_mouse_wheel(int delta);

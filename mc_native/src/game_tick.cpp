@@ -1057,8 +1057,8 @@ void run_game_ticks(GameLoopState& gs, double frame_now_t, double dt) {
                             if (d0 > warn_r) continue;
                             double ax = e.x, ay = e.y, az = e.z;
                             double avx = e.mvx, avy = e.mvy, avz = e.mvz;
-                            int max_t = bar_moving ? 14 : 18;
-                            double hit_r = bar_moving ? 0.78 : 1.25;
+                            int max_t = 18;
+                            double hit_r = bar_moving ? 0.92 : 1.35;
                             for (int t = 1; t <= max_t; t++) {
                                 ax += avx; ay += avy; az += avz;
                                 avx *= 0.99; avy = avy * 0.99 - 0.05; avz *= 0.99;
@@ -1097,6 +1097,7 @@ void run_game_ticks(GameLoopState& gs, double frame_now_t, double dt) {
                         kw = true; ks = ka = kd = false;
                         kct = !g_is_eating && ad_sprint;
                         if (g_player.h_collision && g_player.on_ground) ksp = true;
+                        g_mining.active = false;
                         evading_arrow = true;
                         if (g_debug_log_enabled) {
                             log_debug("[ARROW_DODGE] t_impact=" + std::to_string(best_hit_t) +

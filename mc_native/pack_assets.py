@@ -161,8 +161,6 @@ REQUIRED_DATA_FILES = [
     "glow_frame_bg.raw",
     "anim_tiles.bin",
     "zh_cn.tsv",
-    "proto_map_777.bin",
-    "proto_map_778.bin",
 ]
 
 
@@ -174,6 +172,11 @@ def main() -> None:
             raise FileNotFoundError(f"Missing required asset: {p}")
         rel = p.relative_to(ROOT).as_posix()
         files.append((rel, p))
+
+    for p in sorted(DATA_DIR.glob("proto_map_*.bin"), key=lambda x: x.name):
+        if p.is_file():
+            rel = p.relative_to(ROOT).as_posix()
+            files.append((rel, p))
 
     if ENTITY_DIR.is_dir():
         for p in sorted(ENTITY_DIR.rglob("*.raw"), key=lambda x: x.as_posix()):

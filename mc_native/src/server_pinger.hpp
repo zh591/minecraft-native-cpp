@@ -21,6 +21,8 @@ public:
         enum Status { IDLE, PINGING, ONLINE, OFFLINE };
         Status status = IDLE;
         std::string motd;
+        std::string version_name;
+        int protocol_version = 0;
         int players_online = -1;
         int players_max = -1;
         int latency_ms = -1;
@@ -206,8 +208,34 @@ private:
         }
     }
 
+    static void parse_version_obj(const std::string& s, size_t& i, std::string& name, int& proto) {
+        skip_json_ws(s, i);
+        if (i >= s.size() || s[i] != '{') { skip_json_value(s, i); return; }
+        i++;
+        while (i < s.size()) {
+            skip_json_ws(s, i);
+            if (i >= s.size()) break;
+            if (s[i] == '}') { i++; break; }
+            if (s[i] == ',') { i++; continue; }
+            if (s[i] != '"') { i++; continue; }
+            std::string key = parse_json_str_at(s, i);
+            skip_json_ws(s, i);
+            if (i < s.size() && s[i] == ':') i++;
+            skip_json_ws(s, i);
+            if (key == "name") {
+                if (i < s.size() && s[i] == '"') name = parse_json_str_at(s, i);
+                else skip_json_value(s, i);
+            } else if (key == "protocol") {
+                parse_json_int(s, i, proto);
+            } else {
+                skip_json_value(s, i);
+            }
+        }
+    }
+
     static void parse_slp_json(const std::string& json, std::string& out_motd,
-                               int& out_online, int& out_max, std::string& out_favicon) {
+                               int& out_online, int& out_max, std::string& out_favicon,
+                               std::string& out_ver_name, int& out_proto_ver) {
         size_t i = 0;
         skip_json_ws(json, i);
         if (i >= json.size() || json[i] != '{') return;
@@ -224,6 +252,8 @@ private:
             skip_json_ws(json, i);
             if (key == "players") {
                 parse_players_obj(json, i, out_online, out_max);
+            } else if (key == "version") {
+                parse_version_obj(json, i, out_ver_name, out_proto_ver);
             } else if (key == "description") {
                 size_t val_start = i;
                 skip_json_value(json, i);
@@ -258,6 +288,8 @@ private:
                 PingInfo& info = st->states[key];
                 info.status = PingInfo::OFFLINE;
                 info.motd.clear();
+                info.version_name.clear();
+                info.protocol_version = 0;
                 info.players_online = -1;
                 info.players_max = -1;
                 info.latency_ms = -1;
@@ -283,6 +315,8 @@ private:
 
         std::string motd;
         std::string favicon;
+        std::string ver_name;
+        int proto_ver = 0;
         int p_online = -1, p_max = -1;
         bool parsed_ok = false;
 
@@ -294,7 +328,7 @@ private:
                 read_varint_buf(resp.data(), resp.size(), off, slen) &&
                 slen > 0 && off + (size_t)slen <= resp.size()) {
                 std::string json((const char*)(resp.data() + off), (size_t)slen);
-                parse_slp_json(json, motd, p_online, p_max, favicon);
+                parse_slp_json(json, motd, p_online, p_max, favicon, ver_name, proto_ver);
                 parsed_ok = true;
             }
         }
@@ -344,12 +378,16 @@ private:
         if (parsed_ok) {
             info.status = PingInfo::ONLINE;
             info.motd = std::move(motd);
+            info.version_name = std::move(ver_name);
+            info.protocol_version = proto_ver;
             info.players_online = p_online;
             info.players_max = p_max;
             info.latency_ms = std::max(0, latency);
         } else {
             info.status = PingInfo::OFFLINE;
             info.motd.clear();
+            info.version_name.clear();
+            info.protocol_version = 0;
             info.players_online = -1;
             info.players_max = -1;
             info.latency_ms = -1;

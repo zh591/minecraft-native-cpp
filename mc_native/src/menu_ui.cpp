@@ -525,7 +525,7 @@ void render_menu_screens(bool render_world) {
                                          (const char*)u8"退出游戏", rect_hit(mx, my, T.quit), pts);
 
                 float foot_y = std::floor((float)g_win_h - 10.0f * T.gs);
-                std::string ver_txt = "Minecraft 26.2 (Native)";
+                std::string ver_txt = "Minecraft 1.20.1~26.4 (Native)";
                 g_ui.draw_string(ver_txt, std::floor(2.0f * T.gs), foot_y, pts, 1.0f, 1.0f, 1.0f, 1.0f, true);
                 std::string copy_txt = (const char*)u8"© Mojang AB 请勿二次分发！";
                 float cw = g_ui.text_width(copy_txt, pts);
@@ -688,10 +688,48 @@ void render_menu_screens(bool render_world) {
                             g_ui.draw_string(tag, right_cursor - tw, iy + 2.0f * L.s, small_ts, 0.35f, 0.95f, 0.45f, 1.0f, true);
                         }
 
-                        // MOTD lines or status lines
+                        // MOTD lines or status lines + right-aligned server version compatibility badge
                         float motd_y1 = iy + std::floor(22.0f * L.s);
                         float motd_y2 = iy + std::floor(40.0f * L.s);
                         std::string info_sub = srv.address + (const char*)u8"  |  玩家：" + srv.username;
+                        auto clip_utf8_to_w = [&](const std::string& src, float max_w) -> std::string {
+                            if (max_w <= 0.0f) return "";
+                            if (g_ui.text_width(src, small_ts) <= max_w) return src;
+                            const std::string ell = "...";
+                            float ell_w = g_ui.text_width(ell, small_ts);
+                            if (ell_w >= max_w) return "";
+                            std::string out = src;
+                            while (!out.empty() && g_ui.text_width(out, small_ts) + ell_w > max_w) {
+                                size_t cut = out.size() - 1;
+                                while (cut > 0 && ((unsigned char)out[cut] & 0xC0) == 0x80) cut--;
+                                out.resize(cut);
+                            }
+                            return out + ell;
+                        };
+                        float row_right_edge = rr.x + rr.w - 10.0f * L.s;
+                        float motd_y2_max_w = std::max(0.0f, row_right_edge - tx);
+                        if (pinfo.status == ServerPinger::PingInfo::ONLINE && !pinfo.version_name.empty()) {
+                            bool ver_ok = mc_proto::is_supported_protocol(pinfo.protocol_version);
+                            std::string ver_tag = ver_ok ? (const char*)u8"兼容" : (const char*)u8"未适配";
+                            float tag_w = g_ui.text_width(ver_tag, small_ts);
+                            float sp_w = g_ui.text_width(" ", small_ts);
+                            float max_ver_area = std::max(60.0f * L.s, (row_right_edge - tx) * 0.45f);
+                            std::string ver_str = clip_utf8_to_w(pinfo.version_name, std::max(0.0f, max_ver_area - tag_w - sp_w));
+                            float ver_w = ver_str.empty() ? 0.0f : g_ui.text_width(ver_str, small_ts);
+                            float tag_x = row_right_edge - tag_w;
+                            if (ver_ok) {
+                                g_ui.draw_string(ver_tag, tag_x, motd_y2, small_ts, 0.35f, 0.95f, 0.45f, 1.0f, true);
+                            } else {
+                                g_ui.draw_string(ver_tag, tag_x, motd_y2, small_ts, 0.95f, 0.35f, 0.35f, 1.0f, true);
+                            }
+                            float badge_left = tag_x;
+                            if (!ver_str.empty()) {
+                                float ver_x = tag_x - sp_w - ver_w;
+                                g_ui.draw_string(ver_str, ver_x, motd_y2, small_ts, 0.68f, 0.72f, 0.78f, 1.0f, true);
+                                badge_left = ver_x;
+                            }
+                            motd_y2_max_w = std::max(0.0f, badge_left - tx - 10.0f * L.s);
+                        }
                         if (pinfo.status == ServerPinger::PingInfo::ONLINE && !pinfo.motd.empty()) {
                             size_t nl = pinfo.motd.find('\n');
                             std::string l1 = (nl == std::string::npos) ? pinfo.motd : pinfo.motd.substr(0, nl);
@@ -700,16 +738,16 @@ void render_menu_screens(bool render_world) {
                             if (nl2 != std::string::npos) l2 = l2.substr(0, nl2);
                             g_ui.draw_string(l1, tx, motd_y1, small_ts, 0.72f, 0.72f, 0.72f, 1.0f, true);
                             if (!l2.empty()) {
-                                g_ui.draw_string(l2, tx, motd_y2, small_ts, 0.72f, 0.72f, 0.72f, 1.0f, true);
+                                g_ui.draw_string(clip_utf8_to_w(l2, motd_y2_max_w), tx, motd_y2, small_ts, 0.72f, 0.72f, 0.72f, 1.0f, true);
                             } else {
-                                g_ui.draw_string(info_sub, tx, motd_y2, small_ts, 0.56f, 0.60f, 0.68f, 1.0f, true);
+                                g_ui.draw_string(clip_utf8_to_w(info_sub, motd_y2_max_w), tx, motd_y2, small_ts, 0.56f, 0.60f, 0.68f, 1.0f, true);
                             }
                         } else if (pinfo.status == ServerPinger::PingInfo::PINGING) {
                             g_ui.draw_string((const char*)u8"正在检测...", tx, motd_y1, small_ts, 0.65f, 0.65f, 0.68f, 1.0f, true);
-                            g_ui.draw_string(info_sub, tx, motd_y2, small_ts, 0.52f, 0.55f, 0.62f, 1.0f, true);
+                            g_ui.draw_string(clip_utf8_to_w(info_sub, motd_y2_max_w), tx, motd_y2, small_ts, 0.52f, 0.55f, 0.62f, 1.0f, true);
                         } else {
                             g_ui.draw_string((const char*)u8"无法连接到服务器", tx, motd_y1, small_ts, 0.88f, 0.30f, 0.30f, 1.0f, true);
-                            g_ui.draw_string(info_sub, tx, motd_y2, small_ts, 0.52f, 0.55f, 0.62f, 1.0f, true);
+                            g_ui.draw_string(clip_utf8_to_w(info_sub, motd_y2_max_w), tx, motd_y2, small_ts, 0.52f, 0.55f, 0.62f, 1.0f, true);
                         }
                     }
                 }
@@ -904,10 +942,15 @@ void render_menu_screens(bool render_world) {
                 std::string mode_lbl = g_client_cfg.connect_last_on_start
                     ? (const char*)u8"启动：直连上次服务器"
                     : (const char*)u8"启动：进入主菜单";
-                std::string pv_lbl = (g_client_cfg.protocol_override == 776) ? (const char*)u8"协议版本：26.2 (776)"
-                                   : (g_client_cfg.protocol_override == 777) ? (const char*)u8"协议版本：26.3 (777)"
-                                   : (g_client_cfg.protocol_override == 778) ? (const char*)u8"协议版本：26.4 (778)"
-                                                                             : (const char*)u8"协议版本：自动检测";
+                std::string pv_lbl;
+                if (const auto* prof = (g_client_cfg.protocol_override != 0)
+                        ? mc_proto::find_profile(g_client_cfg.protocol_override)
+                        : nullptr) {
+                    pv_lbl = std::string((const char*)u8"协议版本：") + prof->name +
+                             " (" + std::to_string(prof->protocol_version) + ")";
+                } else {
+                    pv_lbl = (const char*)u8"协议版本：自动探测";
+                }
                 g_ui.draw_vanilla_button(mode_btn.x, mode_btn.y, mode_btn.w, mode_btn.h, mode_lbl, rect_hit(mx, my, mode_btn), ts);
                 g_ui.draw_vanilla_button(proto_btn.x, proto_btn.y, proto_btn.w, proto_btn.h, pv_lbl, rect_hit(mx, my, proto_btn), ts);
 

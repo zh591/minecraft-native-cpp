@@ -37,26 +37,27 @@ struct ProtoRemapper {
     std::vector<uint16_t> e_s2c;
     std::vector<uint16_t> c_s2c;
     std::vector<uint16_t> m_s2c;
+    std::vector<uint16_t> p_s2c;
 
     void clear_to_identity() {
         loaded_pv = 776;
         b_s2c.clear(); i_s2c.clear(); i_c2s.clear();
-        e_s2c.clear(); c_s2c.clear(); m_s2c.clear();
+        e_s2c.clear(); c_s2c.clear(); m_s2c.clear(); p_s2c.clear();
     }
 
     bool load_from_bytes(int pv, const std::vector<uint8_t>& raw) {
         clear_to_identity();
         if (pv == 776) return true;
-        if (raw.size() < 36) return false;
+        if (raw.size() < 40) return false;
         if (std::memcmp(raw.data(), "PMAP", 4) != 0) return false;
-        uint32_t hdr[8];
-        std::memcpy(hdr, raw.data() + 4, 32);
+        uint32_t hdr[9];
+        std::memcpy(hdr, raw.data() + 4, 36);
         uint32_t ver = hdr[0], file_pv = hdr[1];
-        if (ver != 1 || (int)file_pv != pv) return false;
-        uint32_t nb = hdr[2], ni_s = hdr[3], ni_c = hdr[4], ne = hdr[5], nc = hdr[6], nm = hdr[7];
-        size_t need = 36 + ((size_t)nb + ni_s + ni_c + ne + nc + nm) * 2;
+        if (ver != 2 || (int)file_pv != pv) return false;
+        uint32_t nb = hdr[2], ni_s = hdr[3], ni_c = hdr[4], ne = hdr[5], nc = hdr[6], nm = hdr[7], np = hdr[8];
+        size_t need = 40 + ((size_t)nb + ni_s + ni_c + ne + nc + nm + np) * 2;
         if (raw.size() < need) return false;
-        size_t off = 36;
+        size_t off = 40;
         auto read_arr = [&](std::vector<uint16_t>& dst, uint32_t n) {
             dst.resize(n);
             if (n > 0) std::memcpy(dst.data(), raw.data() + off, (size_t)n * 2);
@@ -68,6 +69,7 @@ struct ProtoRemapper {
         read_arr(e_s2c, ne);
         read_arr(c_s2c, nc);
         read_arr(m_s2c, nm);
+        read_arr(p_s2c, np);
         loaded_pv = pv;
         return true;
     }
@@ -99,6 +101,11 @@ struct ProtoRemapper {
         if ((size_t)id >= m_s2c.size()) return id;
         uint16_t m = m_s2c[(size_t)id];
         return (m == 0xFFFF) ? id : (int)m;
+    }
+    inline int particle_s2c(int id) const {
+        if (loaded_pv == 776 || id < 0 || (size_t)id >= p_s2c.size()) return id;
+        uint16_t m = p_s2c[(size_t)id];
+        return (m == 0xFFFF) ? -1 : (int)m;
     }
 };
 
@@ -250,6 +257,7 @@ inline constexpr int CONTAINER_LOOT = 80;
 inline constexpr int VARINT_TRAILING_MIN = 82;
 inline constexpr int VARINT_TRAILING_MAX = 110;
 inline constexpr int VARINT_TRAILING_SKIP = 103;
+inline constexpr int EMPTY_UNIT = 0xFFFE;
 }
 
 } // namespace mc_proto

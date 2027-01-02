@@ -165,6 +165,75 @@ bool is_solid_sup(int bx, int by, int bz) {
     return m && !(m->flags & 1);
 }
 
+bool is_ranged_threat(const Entity& e) {
+    if (e.is_item) return false;
+    if (e.type < 0 || e.type >= (int)g_entity_renderer.entity_type_names.size()) return false;
+    const std::string& n = g_entity_renderer.entity_type_names[e.type];
+    return n == "skeleton" || n == "stray" || n == "bogged" || n == "pillager" ||
+           n == "blaze" || n == "ghast" || n == "witch";
+}
+
+bool has_block_los(double x0, double y0, double z0, double x1, double y1, double z1) {
+    double dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
+    double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (dist < 0.6) return true;
+    int steps = std::max(1, (int)std::ceil(dist / 0.5));
+    for (int i = 1; i < steps; i++) {
+        double t = (double)i / (double)steps;
+        int bx = (int)std::floor(x0 + dx * t);
+        int by = (int)std::floor(y0 + dy * t);
+        int bz = (int)std::floor(z0 + dz * t);
+        if (is_solid_sup(bx, by, bz)) return false;
+    }
+    return true;
+}
+
+bool find_nearest_ranged_threat(double max_dist, int& out_eid, double& out_x, double& out_y,
+                                double& out_z, double& out_dist, int& out_count) {
+    out_eid = -1;
+    out_x = out_y = out_z = 0.0;
+    out_dist = 999.0;
+    out_count = 0;
+    double eye_x = g_player.x;
+    double eye_y = g_player.y + g_player.eye_height;
+    double eye_z = g_player.z;
+    std::lock_guard<std::mutex> l(g_client.entitiesMtx);
+    int self_id = g_client.entityId.load();
+    for (const auto& kv : g_client.entities) {
+        const Entity& e = kv.second;
+        if (e.id == self_id || e.death_time > 0.0f || !is_ranged_threat(e)) continue;
+        if (std::fabs(e.y - g_player.y) > 6.0) continue;
+        double d = std::hypot(e.x - g_player.x, e.z - g_player.z);
+        if (d > max_dist) continue;
+        double mob_eye_y = e.y + std::max(0.8, (double)e.height * 0.8);
+        if (!has_block_los(eye_x, eye_y, eye_z, e.x, mob_eye_y, e.z)) continue;
+        out_count++;
+        if (d < out_dist) {
+            out_eid = e.id;
+            out_x = e.x;
+            out_y = e.y;
+            out_z = e.z;
+            out_dist = d;
+        }
+    }
+    return out_eid >= 0;
+}
+
+bool is_melee_weapon_key(const std::string& n) {
+    return ends_with(n, "_sword") || ends_with(n, "_axe");
+}
+
+bool has_melee_weapon_in_inv() {
+    std::lock_guard<std::mutex> l(g_client.slotsMtx);
+    for (int s = 9; s <= 44 && s < (int)g_client.player_slots.size(); s++) {
+        const SlotItem& it = g_client.player_slots[s];
+        if (it.id > 0 && it.count > 0 && is_melee_weapon_key(AltoContext::item_name_of(it.id))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // ============================================================================
 // Chain 1: WorldSurvivalShelterChain (Priority 90 - Emergency Box & Dig Bunker)
 // ============================================================================
@@ -251,12 +320,17 @@ public:
         bool can_regen = (g_client.food.load() >= 18 || AltoContext::edible_food_points() >= 1.0);
         double nearest_h = 999.0;
         int near_h = count_nearby_hostiles(20.0, nearest_h);
+        int r_eid = -1, ranged_cnt = 0;
+        double r_x = 0.0, r_y = 0.0, r_z = 0.0, r_d = 999.0;
+        find_nearest_ranged_threat(18.0, r_eid, r_x, r_y, r_z, r_d, ranged_cnt);
         bool night = is_night_time();
 
         bool trig = false;
         if (opt_box && ((damage_alert_ticks_ > 0 && cur_hp <= 13.0 && (near_h > 0 || recent_hits_ >= 2)) ||
                         (cur_hp <= 11.0 && nearest_h < 6.5) ||
                         (cur_hp <= 8.0 && near_h > 0 && (can_regen || damage_alert_ticks_ > 0 || nearest_h < 9.0)))) trig = true;
+        else if ((ranged_cnt > 0 && cur_hp <= 14.0 && damage_alert_ticks_ > 0) ||
+                 (ranged_cnt >= 2 && cur_hp <= 16.0)) trig = true;
         else if (opt_night && night && (cur_hp <= 15.0 || near_h >= 2)) trig = true;
 
         if (trig) {
@@ -727,6 +801,240 @@ private:
 };
 
 // ============================================================================
+// Chain 1.5: SkeletonDefenseChain (Priority 86 - Anti-Ranged Cover & Zigzag Rush)
+// ============================================================================
+
+class SkeletonDefenseChain : public AltoTaskChain {
+public:
+    std::string name() const override { return "SkeletonDefense"; }
+
+    float get_priority(AltoContext&) override {
+        double cur_hp = g_client.health.load();
+        if (cur_hp > 0.0 && cur_hp < last_hp_ - 0.1) {
+            damage_alert_ticks_ = 50;
+        } else if (damage_alert_ticks_ > 0) {
+            damage_alert_ticks_--;
+        }
+        last_hp_ = cur_hp;
+
+        if (g_client.gameMode == 1) {
+            reset_state();
+            return -1.0f;
+        }
+
+        double max_r = (damage_alert_ticks_ > 0) ? 18.0 : 15.0;
+        int eid = -1, cnt = 0;
+        double tx = 0.0, ty = 0.0, tz = 0.0, dist = 999.0;
+        bool found = find_nearest_ranged_threat(max_r, eid, tx, ty, tz, dist, cnt);
+        if (!found) {
+            if (flee_hold_ticks_ > 0) {
+                flee_hold_ticks_--;
+                return 86.0f;
+            }
+            reset_state();
+            return -1.0f;
+        }
+        tgt_eid_ = eid;
+        tgt_x_ = tx; tgt_y_ = ty; tgt_z_ = tz;
+        tgt_dist_ = dist;
+        tgt_cnt_ = cnt;
+        flee_hold_ticks_ = 0;
+        return 86.0f;
+    }
+
+    void tick(AltoContext& ctx) override {
+        if (g_client.open_container_id.load() > 0) {
+            g_client.send_close_container(g_client.open_container_id.load());
+        }
+        g_baritone.clear_goal();
+        ctx.restore_baritone_break();
+        if (ctx.override_controls) *ctx.override_controls = true;
+        ctx.clear_controls();
+
+        double cur_hp = g_client.health.load();
+        bool has_weapon = has_melee_weapon_in_inv();
+        if (tgt_eid_ != engage_eid_) {
+            engage_eid_ = tgt_eid_;
+            engage_ticks_ = 0;
+        }
+        engage_ticks_++;
+        zigzag_tick_++;
+
+        // Cover & flee when low HP, outnumbered, unarmed, or melee rush timed out
+        bool want_cover_flee = (cur_hp <= 12.0 || tgt_cnt_ >= 2 || !has_weapon || engage_ticks_ > 160);
+        if (want_cover_flee) {
+            double dx = tgt_x_ - g_player.x;
+            double dz = tgt_z_ - g_player.z;
+            double hd = std::max(1e-4, std::hypot(dx, dz));
+            double ux = dx / hd, uz = dz / hd;
+            int step_x = (std::fabs(ux) >= std::fabs(uz)) ? (ux >= 0.0 ? 1 : -1) : 0;
+            int step_z = (std::fabs(ux) < std::fabs(uz)) ? (uz >= 0.0 ? 1 : -1) : 0;
+            int px = (int)std::floor(g_player.x);
+            int feet_y = (int)std::floor(g_player.y + 0.15);
+            int pz = (int)std::floor(g_player.z);
+
+            // Try to immediately place 1-2 solid blocks toward the shooter to break LOS
+            int pslot = ctx.pull_to_hotbar([](const std::string& n, int) { return is_shelter_block_inv(n); });
+            if (pslot >= 0) {
+                auto has_adj = [](int x, int y, int z) -> bool {
+                    return is_solid_sup(x + 1, y, z) || is_solid_sup(x - 1, y, z) ||
+                           is_solid_sup(x, y + 1, z) || is_solid_sup(x, y - 1, z) ||
+                           is_solid_sup(x, y, z + 1) || is_solid_sup(x, y, z - 1);
+                };
+                for (int dy = 0; dy <= 1; dy++) {
+                    int bx = px + step_x, by = feet_y + dy, bz = pz + step_z;
+                    if (is_passable_place(bx, by, bz) && has_adj(bx, by, bz)) {
+                        ctx.try_aimed_place(bx, by, bz, pslot);
+                        status_ = u8"放置掩体挡箭中...";
+                        if (cur_hp <= 13.0) return; // let shelter take over next tick
+                        return;
+                    }
+                }
+            }
+            if (cur_hp <= 13.0) {
+                status_ = u8"低血躲避远程火力...";
+                return;
+            }
+            // Sprint perpendicularly out of 18-block range
+            double px_perp = -uz, pz_perp = ux;
+            double side = (perp_side_ == 0) ? 1.0 : (double)perp_side_;
+            if (!is_passable_place((int)std::floor(g_player.x + px_perp * side * 1.2), feet_y + 1,
+                                   (int)std::floor(g_player.z + pz_perp * side * 1.2))) {
+                perp_side_ = (perp_side_ == 0 ? -1 : -perp_side_);
+                side = (double)perp_side_;
+            }
+            double fx = px_perp * side * 0.82 - ux * 0.57;
+            double fz = pz_perp * side * 0.82 - uz * 0.57;
+            double fl = std::max(1e-4, std::hypot(fx, fz));
+            fx /= fl; fz /= fl;
+            g_player.yaw = (float)std::atan2(-fx, -fz);
+            if (ctx.kw) *ctx.kw = true;
+            if (ctx.kct) *ctx.kct = !g_is_eating;
+            if (ctx.ksp && g_player.h_collision && g_player.on_ground) *ctx.ksp = true;
+            status_ = u8"横向拉扯脱离射程...";
+            return;
+        }
+
+        // Single ranged mob within 13.5 blocks with melee weapon and cur_hp > 11.0
+        if (tgt_dist_ <= 13.5 && has_weapon && cur_hp > 11.0) {
+            int wslot = ctx.pull_to_hotbar([](const std::string& n, int) { return is_melee_weapon_key(n); });
+            if (wslot < 0) wslot = find_best_weapon_slot(false);
+            if (wslot >= 0 && wslot < 9 && wslot != g_player.selected_slot) {
+                g_player.selected_slot = wslot;
+                g_client.send_held_slot(wslot);
+                g_attack_cd_elapsed = 0.0f;
+            }
+            int wiid = 0;
+            {
+                std::lock_guard<std::mutex> l(g_client.slotsMtx);
+                wiid = g_client.player_slots[36 + g_player.selected_slot].id;
+            }
+
+            if (tgt_dist_ <= 2.9) {
+                ctx.aim_at(tgt_x_, tgt_y_ + 1.0, tgt_z_, 1.5f);
+                if (ctx.kw) *ctx.kw = (tgt_dist_ > 1.7);
+                if (ctx.ksp) *ctx.ksp = g_player.on_ground && g_player.h_collision;
+                if (g_attack_cd_elapsed >= get_attack_cooldown_sec(wiid) * 0.85f) {
+                    bool alive = false;
+                    {
+                        std::lock_guard<std::mutex> l(g_client.entitiesMtx);
+                        auto it = g_client.entities.find(tgt_eid_);
+                        alive = (it != g_client.entities.end() && it->second.death_time <= 0.0f);
+                    }
+                    if (!alive) {
+                        reset_state();
+                        return;
+                    }
+                    g_client.send_attack(tgt_eid_);
+                    g_hand_swing = 0.001f;
+                    g_attack_cd_elapsed = 0.0f;
+                    log_debug("[ALTO_SKEL] melee hit eid=" + std::to_string(tgt_eid_) +
+                              " d=" + std::to_string(tgt_dist_));
+                }
+                status_ = u8"近身击杀远程怪物...";
+                return;
+            }
+
+            // Zigzag-sprint toward shooter (±35 deg alternating every 12 ticks), weaving around live arrows
+            double dx = tgt_x_ - g_player.x;
+            double dz = tgt_z_ - g_player.z;
+            double base_yaw = std::atan2(-dx, -dz);
+            double zig_sign = ((zigzag_tick_ / 12) & 1) ? -1.0 : 1.0;
+            double weave_ang = zig_sign * 0.610865; // 35 degrees
+            {
+                std::lock_guard<std::mutex> l(g_client.entitiesMtx);
+                int self_id = g_client.entityId.load();
+                for (const auto& kv : g_client.entities) {
+                    const Entity& e = kv.second;
+                    if (e.id == self_id || !e.is_projectile || e.in_ground) continue;
+                    double d0 = std::hypot(e.x - g_player.x, e.z - g_player.z);
+                    if (d0 > 14.0 || std::hypot(e.mvx, e.mvz) < 0.12) continue;
+                    double hspd = std::hypot(e.mvx, e.mvz);
+                    double rx = -e.mvz / hspd, rz = e.mvx / hspd;
+                    double side = ((g_player.x - e.x) * rx + (g_player.z - e.z) * rz >= 0.0) ? 1.0 : -1.0;
+                    double arr_ang = std::atan2(-(rx * side), -(rz * side));
+                    double diff = arr_ang - base_yaw;
+                    while (diff > PI_F) diff -= 2.0 * PI_F;
+                    while (diff < -PI_F) diff += 2.0 * PI_F;
+                    weave_ang = std::clamp(diff, -1.15, 1.15);
+                    break;
+                }
+            }
+            double move_yaw = base_yaw + weave_ang;
+            g_player.yaw = (float)move_yaw;
+            g_player.pitch = 0.0f;
+            if (ctx.kw) *ctx.kw = true;
+            if (ctx.kct) *ctx.kct = !g_is_eating;
+            if (ctx.ksp && g_player.h_collision && g_player.on_ground) *ctx.ksp = true;
+            status_ = u8"Z字走位近身反击...";
+            return;
+        }
+
+        // Fallback when threat is between 13.5 and 18 blocks without melee rush conditions
+        double dx = tgt_x_ - g_player.x;
+        double dz = tgt_z_ - g_player.z;
+        double hd = std::max(1e-4, std::hypot(dx, dz));
+        double fx = -dx / hd, fz = -dz / hd;
+        g_player.yaw = (float)std::atan2(-fx, -fz);
+        if (ctx.kw) *ctx.kw = true;
+        if (ctx.kct) *ctx.kct = !g_is_eating;
+        if (ctx.ksp && g_player.h_collision && g_player.on_ground) *ctx.ksp = true;
+        status_ = u8"脱离远程怪物射程...";
+    }
+
+    void on_interrupt(AltoContext& ctx) override { ctx.restore_baritone_break(); }
+    void stop(AltoContext& ctx) override {
+        reset_state();
+        ctx.restore_baritone_break();
+    }
+    std::string status_summary(AltoContext&) const override { return status_; }
+
+private:
+    double last_hp_ = 20.0;
+    int damage_alert_ticks_ = 0;
+    int tgt_eid_ = -1;
+    double tgt_x_ = 0.0, tgt_y_ = 0.0, tgt_z_ = 0.0, tgt_dist_ = 999.0;
+    int tgt_cnt_ = 0;
+    int engage_eid_ = -1;
+    int engage_ticks_ = 0;
+    int zigzag_tick_ = 0;
+    int perp_side_ = 1;
+    int flee_hold_ticks_ = 0;
+    std::string status_;
+
+    void reset_state() {
+        tgt_eid_ = -1;
+        engage_eid_ = -1;
+        engage_ticks_ = 0;
+        tgt_cnt_ = 0;
+        flee_hold_ticks_ = 0;
+    }
+};
+
+// File-local SkeletonDefenseChain instance (avoids modifying altoclef.hpp)
+static std::shared_ptr<AltoTaskChain> g_skeleton_defense_chain;
+
+// ============================================================================
 // Chain 2: FoodChain (Priority 70 - Distance +50% Budget, En-Route Hunting, & Smelt)
 // ============================================================================
 
@@ -1185,6 +1493,7 @@ private:
 
 void AltoClefBrain::ensure_chains() {
     if (!shelter_chain_) shelter_chain_ = std::make_shared<WorldSurvivalShelterChain>();
+    if (!g_skeleton_defense_chain) g_skeleton_defense_chain = std::make_shared<SkeletonDefenseChain>();
     if (!food_chain_) food_chain_ = std::make_shared<FoodChain>();
     if (!user_chain_) {
         auto uc = std::make_shared<UserTaskChain>();
@@ -1370,6 +1679,7 @@ void AltoClefBrain::stop() {
         active_chain_ = nullptr;
     }
     if (shelter_chain_) shelter_chain_->stop(ctx_);
+    if (g_skeleton_defense_chain) g_skeleton_defense_chain->stop(ctx_);
     if (food_chain_) food_chain_->stop(ctx_);
     if (user_chain_) user_chain_->stop(ctx_);
     ctx_.reset_all();
@@ -1450,7 +1760,8 @@ TaskTreeSnapshot AltoClefBrain::get_live_task_tree_snapshot() const {
     if (active_chain_) {
         std::string cn = active_chain_->name();
         if (cn == "FoodChain") snap.active_chain_zh = u8"食物补给";
-        else if (cn == "WorldSurvivalShelterChain") snap.active_chain_zh = u8"掩体避险";
+        else if (cn == "WorldSurvivalShelterChain" || cn == "WorldSurvivalShelter") snap.active_chain_zh = u8"掩体避险";
+        else if (cn == "SkeletonDefense") snap.active_chain_zh = u8"反远程防御";
         else snap.active_chain_zh = u8"主任务";
     } else {
         snap.active_chain_zh = u8"主任务";
@@ -1624,7 +1935,7 @@ void AltoClefBrain::tick(bool& kw, bool& ks, bool& ka, bool& kd,
     }
 
     // Priority arbitration across TaskChains (port of TaskRunner.java)
-    AltoTaskChain* candidates[3] = { shelter_chain_.get(), food_chain_.get(), user_chain_.get() };
+    AltoTaskChain* candidates[4] = { shelter_chain_.get(), g_skeleton_defense_chain.get(), food_chain_.get(), user_chain_.get() };
     AltoTaskChain* best_chain = nullptr;
     float best_p = -1e9f;
     for (AltoTaskChain* ch : candidates) {

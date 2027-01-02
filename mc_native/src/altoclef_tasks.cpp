@@ -1446,6 +1446,32 @@ protected:
                        is_lava_at(ox, oy, oz + 1) || is_lava_at(ox, oy, oz - 1) ||
                        is_lava_at(ox, oy - 2, oz);
             };
+            auto has_ground_support_near_log = [&](int ox, int oy, int oz) -> bool {
+                for (int dy2 = -4; dy2 <= -1; dy2++) {
+                    int y2 = oy + dy2;
+                    for (int dx2 = -2; dx2 <= 2; dx2++) {
+                        for (int dz2 = -2; dz2 <= 2; dz2++) {
+                            int x2 = ox + dx2, z2 = oz + dz2;
+                            if (!is_block_passable_for_place(x2, y2, z2) &&
+                                is_block_passable_for_place(x2, y2 + 1, z2) &&
+                                is_block_passable_for_place(x2, y2 + 2, z2)) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                return false;
+            };
+            auto log_extra_penalty = [&](int ox, int oy, int oz, bool skip_floating_high) -> double {
+                if (!is_log_target) return 0.0;
+                double pen = 0.0;
+                if (valid_pos(ox, oy - 1, oz)) pen += 18.0; // always mine lower trunk logs first
+                if (!has_ground_support_near_log(ox, oy, oz)) {
+                    if (skip_floating_high && oy > py + 3) return -1.0; // unreachable floating canopy log
+                    pen += 80.0;
+                }
+                return pen;
+            };
             double best_sc = 1e9;
             auto scan_ores_or_blocks = [&](int radius, int dy_lo, int dy_hi, bool allow_deep_unstraight) {
                 for (int dy = dy_lo; dy <= dy_hi; dy++) {
@@ -1474,6 +1500,8 @@ protected:
                                                   adj_water_trap(x, y, z - 1);
                                 if (adj_deep_w) continue;
                             }
+                            double log_pen = log_extra_penalty(x, y, z, true);
+                            if (log_pen < 0.0) continue;
                             double sc;
                             if (is_deep_ore) {
                                 sc = std::hypot((double)dx, (double)dz) +
@@ -1484,7 +1512,8 @@ protected:
                                 sc = std::hypot((double)dx, (double)dz) +
                                      std::abs(dy) * (is_ore_target ? 1.6 : 2.2) +
                                      (exposed ? 0.0 : 12.0) +
-                                     (w_above ? 28.0 : 0.0);
+                                     (w_above ? 28.0 : 0.0) +
+                                     log_pen;
                             }
                             if (sc < best_sc) {
                                 best_sc = sc; tx_ = x; ty_ = y; tz_ = z; tgt_exposed_ = exposed; has_tgt_ = true;
@@ -1528,9 +1557,11 @@ protected:
                             bool exposed = is_soft_exposed(x + 1, y, z) || is_soft_exposed(x - 1, y, z) ||
                                            is_soft_exposed(x, y + 1, z) || is_soft_exposed(x, y, z + 1) ||
                                            is_soft_exposed(x, y, z - 1);
+                            double log_pen = log_extra_penalty(x, y, z, false);
                             double sc = std::hypot((double)dx, (double)dz) +
                                         std::abs(dy) * 2.2 +
-                                        (exposed ? 0.0 : 12.0);
+                                        (exposed ? 0.0 : 12.0) +
+                                        log_pen;
                             if (sc < best_sc) {
                                 best_sc = sc; tx_ = x; ty_ = y; tz_ = z; tgt_exposed_ = exposed; has_tgt_ = true;
                             }
@@ -1565,7 +1596,8 @@ protected:
         }
         debug_state_ = u8"挖掘 " + altoclef_zh_item_name(key_) + " (" + std::to_string(ctx.count_item_key(key_)) + "/" + std::to_string(count_) + ")";
 
-        if (air_miss_ticks_ >= 5 && bd <= 2.2 && vdy <= 2.5) {
+        if (air_miss_ticks_ >= 5 ||
+            (ty_ > py + 3 && bd <= 2.8 && vdy > 2.85 && tgt_ticks_ > 50)) {
             blacklist_.insert({tx_, ty_, tz_});
             has_tgt_ = false;
             tgt_ticks_ = 0;
@@ -1573,8 +1605,8 @@ protected:
             best_tgt_dist_ = 1e9;
             return nullptr;
         }
-        bool stable_for_mine = (g_player.on_ground || g_player.in_water || cur_3d <= 3.2);
-        bool reach_ok = (cur_3d <= 4.0 && bd <= 3.6 && (ty_ <= py + 2 || (bd <= 2.2 && vdy <= 3.2)));
+        bool stable_for_mine = (g_player.on_ground || g_player.in_water);
+        bool reach_ok = (cur_3d <= 4.0 && bd <= 3.6 && (ty_ <= py + 2 || (bd <= 2.0 && vdy <= 2.85)));
         if (stable_for_mine && reach_ok && air_miss_ticks_ < 5) {
             consecutive_plan_fails_ = 0;
             if (ctx.override_controls) *ctx.override_controls = true;
@@ -2537,6 +2569,7 @@ protected:
         drop_fail_seq_ = g_baritone.fail_seq;
         drop_skip_.clear();
         drop_attempts_.clear();
+        mob_skip_.clear();
     }
     std::shared_ptr<AltoTask> on_tick(AltoContext& ctx) override {
         // Pickup nearby matching ground drops (ignore ambient trash, deep underwater drops, and persist attempts)
@@ -2545,6 +2578,10 @@ protected:
                 drop_attempts_.erase(it->first);
                 it = drop_skip_.erase(it);
             } else ++it;
+        }
+        for (auto it = mob_skip_.begin(); it != mob_skip_.end(); ) {
+            if (--(it->second) <= 0) it = mob_skip_.erase(it);
+            else ++it;
         }
         int drop_eid = -1;
         double dx = 0, dy = 0, dz = 0, best_dd = 14.0;
@@ -2593,6 +2630,7 @@ protected:
             for (const auto& kv : g_client.entities) {
                 const Entity& e = kv.second;
                 if (e.id == self_id || e.is_item || e.death_time > 0.0f || std::fabs(e.y - g_player.y) > 14.0) continue;
+                if (mob_skip_.count(e.id)) continue;
                 if (e.type < 0 || e.type >= (int)g_entity_renderer.entity_type_names.size()) continue;
                 if (g_entity_renderer.entity_type_names[e.type] != mob_) continue;
                 double d = std::hypot(e.x - g_player.x, e.z - g_player.z);
@@ -2611,6 +2649,7 @@ protected:
         }
         tgt_ticks_++;
         if (tgt_ticks_ > 300) {
+            mob_skip_[tgt_eid_] = 200;
             tgt_eid_ = -1; tgt_ticks_ = 0;
             return std::make_shared<TimeoutWanderTask>(mob_);
         }
@@ -2669,6 +2708,7 @@ private:
     uint64_t drop_fail_seq_ = 0;
     std::unordered_map<int, int> drop_skip_;
     std::unordered_map<int, int> drop_attempts_;
+    std::unordered_map<int, int> mob_skip_;
 };
 
 class CataloguedResourceTask : public AltoTask {
