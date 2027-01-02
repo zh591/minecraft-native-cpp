@@ -281,12 +281,20 @@ float calc_break_progress_per_tick(const std::string& bn, const std::string& ite
         hardness = 30.0f; pref = TOOL_PICKAXE; req_tier = 3;
     } else if (bn == "ender_chest") {
         hardness = 22.5f; pref = TOOL_PICKAXE; req_tier = 0;
-    } else if (bn == "iron_block" || bn == "raw_iron_block" || bn == "diamond_block" ||
+    } else if (bn == "iron_block" || bn == "raw_iron_block" || bn == "raw_gold_block" ||
+               bn == "raw_copper_block" || bn == "coal_block" || bn == "diamond_block" ||
                bn == "emerald_block" || bn == "gold_block" || bn == "lapis_block" ||
                bn == "redstone_block" || bn == "copper_block") {
-        hardness = (bn == "diamond_block" || bn == "emerald_block" || bn == "iron_block") ? 5.0f : 3.0f;
+        hardness = (bn == "diamond_block" || bn == "emerald_block" || bn == "iron_block" ||
+                    bn == "raw_iron_block" || bn == "raw_gold_block" || bn == "raw_copper_block" ||
+                    bn == "coal_block" || bn == "redstone_block") ? 5.0f : 3.0f;
         pref = TOOL_PICKAXE;
-        req_tier = (bn == "diamond_block" || bn == "emerald_block" || bn == "gold_block") ? 2 : 1;
+        req_tier = (bn == "diamond_block" || bn == "emerald_block" || bn == "gold_block" || bn == "raw_gold_block") ? 2 :
+                   ((bn == "coal_block" || bn == "redstone_block") ? 0 : 1);
+    } else if (bn == "bone_block") {
+        hardness = 2.0f; pref = TOOL_PICKAXE; req_tier = 0;
+    } else if (bn == "magma_block") {
+        hardness = 0.5f; pref = TOOL_PICKAXE; req_tier = 0;
     } else if (has(bn, "_ore")) {
         hardness = (bn.rfind("deepslate_", 0) == 0) ? 4.5f : 3.0f;
         pref = TOOL_PICKAXE;
@@ -389,6 +397,15 @@ float calc_break_progress_per_tick(const std::string& bn, const std::string& ite
     }
     bool can_harvest = (req_tier < 0) || (right_tool && tier >= req_tier);
 
+    // Vanilla Haste (id=2) and Mining Fatigue (id=3) mob effects
+    int ha = g_client.hasteAmp.load();
+    if (ha >= 0) speed *= 1.0f + 0.2f * (float)(ha + 1);
+    int mf = g_client.miningFatigueAmp.load();
+    if (mf >= 0) {
+        static constexpr float kMF[4] = { 0.3f, 0.09f, 0.0027f, 0.00081f };
+        speed *= kMF[std::min(mf, 3)];
+    }
+
     if (!on_ground) speed *= 0.2f;
     if (in_water) speed *= 0.2f;
     return speed / hardness / (can_harvest ? 30.0f : 100.0f);
@@ -474,7 +491,10 @@ void start_mining_block(const RaycastResult& block_res) {
 }
 void tick_survival_mining(bool hold_mine, bool started_this_tick) {
     if (started_this_tick) return;
-    if (g_mining.finish_cooldown > 0) g_mining.finish_cooldown--;
+    // Match Vanilla MultiPlayerGameMode::continueDestroyBlock exact 6-tick (300ms) inter-break delay
+    // so GrimAC FastBreak (delay < 275ms) never accumulates blockDelayBalance.
+    bool cooling = (g_mining.finish_cooldown > 0);
+    if (cooling) g_mining.finish_cooldown--;
     if (!hold_mine || g_client.gameMode == 1) {
         if (g_mining.active) {
             g_client.send_block_action(1, g_mining.bx, g_mining.by, g_mining.bz, 0);
@@ -493,7 +513,9 @@ void tick_survival_mining(bool hold_mine, bool started_this_tick) {
     RaycastResult hit = g_player.raycast(g_world, g_blockdata, current_block_reach());
     if (!hit.hit) {
         if (g_mining.active) {
-            g_client.send_block_action(1, g_mining.bx, g_mining.by, g_mining.bz, 0);
+            if (g_world.get(g_mining.bx, g_mining.by, g_mining.bz) != 0) {
+                g_client.send_block_action(1, g_mining.bx, g_mining.by, g_mining.bz, 0);
+            }
             g_mining.active = false;
             g_mining.progress = 0.0f;
             g_mining.slot = -1;
@@ -501,13 +523,25 @@ void tick_survival_mining(bool hold_mine, bool started_this_tick) {
         return;
     }
     if (g_mining.active && (hit.bx != g_mining.bx || hit.by != g_mining.by || hit.bz != g_mining.bz)) {
+        if (g_world.get(g_mining.bx, g_mining.by, g_mining.bz) == 0) {
+            // Block was already replaced by air on the server; avoid bogus ABORT and enforce Vanilla delay.
+            bool sm_no_delay = false;
+            if (const auto* sm = g_meteor.find("speedmine")) {
+                if (sm->enabled) sm_no_delay = sm->get_bool("no_delay", true);
+            }
+            g_mining.active = false;
+            g_mining.progress = 0.0f;
+            g_mining.slot = -1;
+            g_mining.finish_cooldown = sm_no_delay ? 0 : 5;
+            return;
+        }
         g_client.send_block_action(1, g_mining.bx, g_mining.by, g_mining.bz, 0);
         g_mining.active = false;
         g_mining.progress = 0.0f;
         g_mining.slot = -1;
     }
     if (!g_mining.active) {
-        if (g_mining.finish_cooldown == 0) {
+        if (!cooling) {
             g_client.send_swing();
             g_hand_swing = 0.001f;
             start_mining_block(hit);

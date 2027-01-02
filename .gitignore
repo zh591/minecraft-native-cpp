@@ -9,6 +9,7 @@ options_native.txt
 args.txt
 version.json
 26.2.json
+r2_release.local.ini
 
 # Logs, screenshots, dumps & telemetry
 *.log

@@ -967,6 +967,17 @@ public:
                     wiid = g_client.player_slots[36 + g_player.selected_slot].id;
                 }
                 if (g_attack_cd_elapsed >= get_attack_cooldown_sec(wiid)) {
+                    bool alive = false;
+                    {
+                        std::lock_guard<std::mutex> l(g_client.entitiesMtx);
+                        auto it = g_client.entities.find(hunt_eid_);
+                        alive = (it != g_client.entities.end() && it->second.death_time <= 0.0f);
+                    }
+                    if (!alive) {
+                        tgt_eid_ = -1;
+                        tgt_ticks_ = 0;
+                        return;
+                    }
                     g_client.send_attack(hunt_eid_);
                     g_hand_swing = 0.001f;
                     g_attack_cd_elapsed = 0.0f;
@@ -1062,6 +1073,7 @@ private:
         int self_id = g_client.entityId.load();
         for (const auto& kv : g_client.entities) {
             const Entity& e = kv.second;
+            if (e.death_time > 0.0f) continue;
             if (animal_skip_.count(e.id)) continue;
             double max_vy = (e.id == tgt_eid_) ? 16.0 : 12.0;
             if (e.id == self_id || e.is_item || std::fabs(e.y - g_player.y) > max_vy) continue;

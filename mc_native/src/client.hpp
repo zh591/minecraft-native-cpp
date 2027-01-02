@@ -1088,6 +1088,8 @@ public:
     // Speed/Slowness mob effects modify MOVEMENT_SPEED on the vanilla client too.
     std::atomic<int> speedAmp{-1};   // minecraft:speed, -1 = absent
     std::atomic<int> slowAmp{-1};    // minecraft:slowness
+    std::atomic<int> hasteAmp{-1};   // minecraft:haste, -1 = absent
+    std::atomic<int> miningFatigueAmp{-1}; // minecraft:mining_fatigue, -1 = absent
     std::atomic<int> jumpAmp{-1};    // minecraft:jump_boost, -1 = absent
     float effectSpeedMul() const {
         float m = 1.0f;
@@ -1111,6 +1113,8 @@ public:
         moveSpeedHasEffectMod = false;
         speedAmp = -1;
         slowAmp = -1;
+        hasteAmp = -1;
+        miningFatigueAmp = -1;
         jumpAmp = -1;
     }
     struct PendingEquip {
@@ -3985,6 +3989,8 @@ private:
                     // walk 20%/level slower than Grim's prediction.
                     if (eff == mc_proto::effect_id::SPEED) speedAmp = amp;
                     else if (eff == mc_proto::effect_id::SLOWNESS) slowAmp = amp;
+                    else if (eff == mc_proto::effect_id::HASTE) hasteAmp = amp;
+                    else if (eff == mc_proto::effect_id::MINING_FATIGUE) miningFatigueAmp = amp;
                     else if (eff == mc_proto::effect_id::JUMP_BOOST) jumpAmp = amp;
                     log_debug("[EFFECT] id=" + std::to_string(eff) + " amp=" + std::to_string(amp) +
                               " speedMul=" + std::to_string(effectSpeedMul()));
@@ -3999,6 +4005,8 @@ private:
                 if (r.ok && eid == entityId.load()) {
                     if (eff == mc_proto::effect_id::SPEED) speedAmp = -1;
                     else if (eff == mc_proto::effect_id::SLOWNESS) slowAmp = -1;
+                    else if (eff == mc_proto::effect_id::HASTE) hasteAmp = -1;
+                    else if (eff == mc_proto::effect_id::MINING_FATIGUE) miningFatigueAmp = -1;
                     else if (eff == mc_proto::effect_id::JUMP_BOOST) jumpAmp = -1;
                     log_debug("[EFFECT_REMOVE] id=" + std::to_string(eff) +
                               " speedMul=" + std::to_string(effectSpeedMul()));

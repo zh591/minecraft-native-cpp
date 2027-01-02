@@ -2592,7 +2592,7 @@ protected:
             int self_id = g_client.entityId.load();
             for (const auto& kv : g_client.entities) {
                 const Entity& e = kv.second;
-                if (e.id == self_id || e.is_item || std::fabs(e.y - g_player.y) > 14.0) continue;
+                if (e.id == self_id || e.is_item || e.death_time > 0.0f || std::fabs(e.y - g_player.y) > 14.0) continue;
                 if (e.type < 0 || e.type >= (int)g_entity_renderer.entity_type_names.size()) continue;
                 if (g_entity_renderer.entity_type_names[e.type] != mob_) continue;
                 double d = std::hypot(e.x - g_player.x, e.z - g_player.z);
@@ -2634,6 +2634,17 @@ protected:
                 wiid = g_client.player_slots[36 + g_player.selected_slot].id;
             }
             if (g_attack_cd_elapsed >= get_attack_cooldown_sec(wiid)) {
+                bool alive = false;
+                {
+                    std::lock_guard<std::mutex> l(g_client.entitiesMtx);
+                    auto it = g_client.entities.find(best_eid);
+                    alive = (it != g_client.entities.end() && it->second.death_time <= 0.0f);
+                }
+                if (!alive) {
+                    tgt_eid_ = -1;
+                    tgt_ticks_ = 0;
+                    return nullptr;
+                }
                 g_client.send_attack(best_eid);
                 g_hand_swing = 0.001f;
                 g_attack_cd_elapsed = 0.0f;

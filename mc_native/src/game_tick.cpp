@@ -143,6 +143,34 @@ void run_game_ticks(GameLoopState& gs, double frame_now_t, double dt) {
         if (gs.s_acc > 2.0) gs.s_acc = 2.0;   // sanity cap only (vanilla resets after 10 catch-up ticks)
 
 
+        if (g_client.state.load() == NetClient::DISCONNECTED && g_client.sync.has_spawned) {
+            {
+                std::lock_guard<std::mutex> l(g_client.sync.m);
+                g_client.sync.has_spawned = false;
+            }
+            bool was_singleplayer = g_embedded_srv.is_running();
+            g_altoclef.stop();
+            g_baritone.clear_goal();
+            if (g_freecam.active) g_freecam.exit();
+            g_mining = {};
+            g_lmb_down = false;
+            g_rmb_down = false;
+            g_is_eating = false;
+            g_is_using_item = false;
+            g_inventory_open = false;
+            g_chat_open = false;
+            g_meteor.gui_open = false;
+            g_death_screen = {};
+            set_ime_enabled(false);
+            if (was_singleplayer) {
+                g_embedded_srv.stop_world();
+            }
+            g_menu_open = true;
+            g_menu_page = was_singleplayer ? MenuPage::SINGLEPLAYER : MenuPage::SERVER_LIST;
+            g_focused_field = 0;
+            lock_mouse(false);
+        }
+
         if (!g_client.sync.has_spawned) {
             g_player.sprinting = false;
             g_player.prev_fw = false;
@@ -480,10 +508,12 @@ void run_game_ticks(GameLoopState& gs, double frame_now_t, double dt) {
                         g_player.vz *= 0.6;
                         g_player.sprinting = false;
                     }
+                    bool target_alive = false;
                     {
                         std::lock_guard<std::mutex> l(g_client.entitiesMtx);
                         auto it = g_client.entities.find(target_eid);
-                        if (it != g_client.entities.end()) {
+                        if (it != g_client.entities.end() && it->second.death_time <= 0.0f) {
+                            target_alive = true;
                             const Entity& te = it->second;
                             float tx = (float)(te.render_inited ? te.render_x : te.x);
                             float ty = (float)(te.render_inited ? te.render_y : te.y) + std::max(0.35f, te.height * 0.55f);
@@ -491,6 +521,7 @@ void run_game_ticks(GameLoopState& gs, double frame_now_t, double dt) {
                             g_particles.spawn_hit_fx(tx, ty, tz, is_crit, is_sweep, g_player.yaw);
                         }
                     }
+                    if (!target_alive) return;
                     g_client.send_attack(target_eid);
                     g_hand_swing = 0.001f;
                     g_attack_cd_elapsed = 0.0f;
@@ -520,7 +551,7 @@ void run_game_ticks(GameLoopState& gs, double frame_now_t, double dt) {
                             if (g_client.gameMode == 1) {
                                 g_client.send_block_action(0, block_res.bx, block_res.by, block_res.bz, block_res.face);
                                 { g_client.push_break_fx(block_res.bx, block_res.by, block_res.bz, g_world.get(block_res.bx, block_res.by, block_res.bz)); g_world.set(block_res.bx, block_res.by, block_res.bz, 0); }
-                            } else {
+                            } else if (g_mining.finish_cooldown == 0) {
                                 start_mining_block(block_res);
                                 started_mining_this_tick = true;
                             }
@@ -552,7 +583,7 @@ void run_game_ticks(GameLoopState& gs, double frame_now_t, double dt) {
                         int self_id = g_client.entityId.load();
                         for (const auto& kv : g_client.entities) {
                             const Entity& e = kv.second;
-                            if (e.id == self_id) continue;
+                            if (e.id == self_id || e.death_time > 0.0f) continue;
                             EntKind ek = classify_entity(e);
                             if (ek == EntKind::ITEM || ek == EntKind::OTHER) continue;
                             if (ek == EntKind::PLAYER && !kp) continue;
@@ -1241,6 +1272,15 @@ void run_game_ticks(GameLoopState& gs, double frame_now_t, double dt) {
                     }
                 }
 
+                // Execute survival mining BEFORE movement & tick_end (matches Vanilla Minecraft::tick()
+                // order so GrimAC Post never flags START/ABORT/FINISH_DIGGING packets after block 1).
+                {
+                    bool sim_mine = gs.s_test_mine && (gs.s_total_run_time >= 4.4f && gs.s_total_run_time < 7.0f);
+                    bool hold_mine = (can_input && !g_freecam.active && ((g_mouse_locked && g_lmb_down) || sim_mine || sim_manual_mine)) ||
+                                     (bot_mine && g_client.gameMode != 1);
+                    tick_survival_mining(hold_mine, started_mining_this_tick);
+                }
+
                 uint8_t in_flags = (kw ? 1 : 0) | (ks ? 2 : 0) | (ka ? 4 : 0) | (kd ? 8 : 0) |
                                    (ksp ? 16 : 0) | (ksh ? 32 : 0) | (kct ? 64 : 0);
                 if (in_flags != gs.s_last_input) { g_client.send_input(in_flags); gs.s_last_input = in_flags; }
@@ -1305,12 +1345,6 @@ void run_game_ticks(GameLoopState& gs, double frame_now_t, double dt) {
                     if (has_rot) { gs.s_syaw = vyaw; gs.s_spitch = vpitch; }
                     gs.s_sground = send_ground;
                     gs.s_lasthcol = g_player.h_collision;
-                }
-                {
-                    bool sim_mine = gs.s_test_mine && (gs.s_total_run_time >= 4.4f && gs.s_total_run_time < 7.0f);
-                    bool hold_mine = (can_input && !g_freecam.active && ((g_mouse_locked && g_lmb_down) || sim_mine || sim_manual_mine)) ||
-                                     (bot_mine && g_client.gameMode != 1);
-                    tick_survival_mining(hold_mine, started_mining_this_tick);
                 }
                 g_client.send_tick_end();
                 g_client.flush_out();   // attack/input + move + tick_end in one write
@@ -1402,7 +1436,35 @@ void run_game_ticks(GameLoopState& gs, double frame_now_t, double dt) {
             g_player.z = g_player.prev_z + (g_player.z - g_player.prev_z) * alpha;
             gs.s_interp_applied = true;
         } else {
-            if (!g_client.sync.has_spawned) {
+            if (g_client.state.load() == NetClient::DISCONNECTED && g_client.sync.has_spawned) {
+            {
+                std::lock_guard<std::mutex> l(g_client.sync.m);
+                g_client.sync.has_spawned = false;
+            }
+            bool was_singleplayer = g_embedded_srv.is_running();
+            g_altoclef.stop();
+            g_baritone.clear_goal();
+            if (g_freecam.active) g_freecam.exit();
+            g_mining = {};
+            g_lmb_down = false;
+            g_rmb_down = false;
+            g_is_eating = false;
+            g_is_using_item = false;
+            g_inventory_open = false;
+            g_chat_open = false;
+            g_meteor.gui_open = false;
+            g_death_screen = {};
+            set_ime_enabled(false);
+            if (was_singleplayer) {
+                g_embedded_srv.stop_world();
+            }
+            g_menu_open = true;
+            g_menu_page = was_singleplayer ? MenuPage::SINGLEPLAYER : MenuPage::SERVER_LIST;
+            g_focused_field = 0;
+            lock_mouse(false);
+        }
+
+        if (!g_client.sync.has_spawned) {
                 gs.s_acc = 0.0;   // not in the world yet
             } else {
                 // Keep sub-50ms tick phase intact, but do not hoard multi-tick debt while waiting

@@ -1,4 +1,4 @@
-﻿diff --git a/Cargo.lock b/Cargo.lock
+diff --git a/Cargo.lock b/Cargo.lock
 index 9a7c050..5d5a227 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
@@ -361,6 +361,30 @@ index bced79a..d411703 100644
              Some(command) = commands.recv() => match command {
                  Command::Register { ufrag, internal, candidates } => {
                      if let Some(old) = routes.insert(internal, Route {
+diff --git a/crates/pumpkin/src/net/java/play/attack.rs b/crates/pumpkin/src/net/java/play/attack.rs
+index e69e75c..29672cc 100644
+--- a/crates/pumpkin/src/net/java/play/attack.rs
++++ b/crates/pumpkin/src/net/java/play/attack.rs
+@@ -31,13 +31,14 @@ impl JavaClient {
+             .map(|p| Arc::clone(p) as Arc<dyn EntityBase>)
+             .or_else(|| world.get_entity_by_id(entity_id.0));
+         let Some(target) = target else {
+-            self.try_kick(&TextComponent::translate_cross(
+-                translation::java::MULTIPLAYER_DISCONNECT_INVALID_ENTITY_ATTACKED,
+-                translation::java::MULTIPLAYER_DISCONNECT_INVALID_ENTITY_ATTACKED,
+-                [],
+-            ));
+             return;
+         };
++        if target
++            .get_living_entity()
++            .is_some_and(|l| l.health.load() <= 0.0)
++        {
++            return;
++        }
+         if let Some(player_victim) = &player_target {
+             if player_victim.living_entity.health.load() <= 0.0 {
+                 return;
 diff --git a/crates/pumpkin/src/net/lan_broadcast.rs b/crates/pumpkin/src/net/lan_broadcast.rs
 index c6529f9..d8a3174 100644
 --- a/crates/pumpkin/src/net/lan_broadcast.rs

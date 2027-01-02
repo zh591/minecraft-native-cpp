@@ -183,6 +183,8 @@ inline constexpr int chest_rows(int t) {
 namespace effect_id {
 inline constexpr int SPEED = 0;
 inline constexpr int SLOWNESS = 1;
+inline constexpr int HASTE = 2;
+inline constexpr int MINING_FATIGUE = 3;
 inline constexpr int JUMP_BOOST = 7;
 }
 
