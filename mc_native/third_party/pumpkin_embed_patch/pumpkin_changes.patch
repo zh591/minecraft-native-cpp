@@ -25,7 +25,7 @@ index 9a7c050..5d5a227 100644
  name = "pumpkin-fuzzer"
  version = "0.1.0-dev+26.2-26.45"
 diff --git a/Cargo.toml b/Cargo.toml
-index 0343ef5..17f6cc9 100644
+index 0343ef5..e94c6ee 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -6,6 +6,7 @@ members = [
@@ -36,6 +36,18 @@ index 0343ef5..17f6cc9 100644
      "crates/pumpkin-gametest",
      "crates/pumpkin-inventory",
      "crates/pumpkin-macros",
+@@ -111,9 +112,9 @@ rust-version = "1.96"
+ license = "GPL-3.0"
+ 
+ [profile.release]
+-lto = true
++lto = "thin"
+ strip = "debuginfo"
+-codegen-units = 1
++codegen-units = 16
+ 
+ [profile.bench]
+ debug = true
 diff --git a/crates/pumpkin/src/block/mod.rs b/crates/pumpkin/src/block/mod.rs
 index baf304d..9bffd3f 100644
 --- a/crates/pumpkin/src/block/mod.rs
