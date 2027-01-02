@@ -632,10 +632,14 @@ static int run_app(const std::string& cmdline_str
             gs.s_interp_applied = false;
         }
 
+        auto pf_tick_t0 = std::chrono::high_resolution_clock::now();
         drain_play_packets_main(gs);
         update_world_loading_screen();
         if (g_touch_mode) g_touch_controls.tick();
         run_game_ticks(gs, frame_now_t, dt);
+        auto pf_tick_end = std::chrono::high_resolution_clock::now();
+        gs.ms_tick = gs.ms_tick * 0.90f +
+            std::chrono::duration<float, std::milli>(pf_tick_end - pf_tick_t0).count() * 0.10f;
 
         if (g_headless_mode && g_headless_fbo && glBindFramebuffer) {
             glBindFramebuffer(GL_FRAMEBUFFER, g_headless_fbo);
@@ -736,6 +740,7 @@ static int run_app(const std::string& cmdline_str
 
         render_world_3d(gs, proj, view, ex, ey, ez, cam_yaw, cam_pitch, eff_fov, aspect,
                         underwater, cur_day_time, eff_bright, dn, render_world, dt, hit);
+        auto pf_ui_t0 = std::chrono::high_resolution_clock::now();
         if (!g_world_loading.active) {
             render_2d_hud(gs, ex, ey, ez, render_world, underwater, hit, dt);
         }
@@ -763,6 +768,11 @@ static int run_app(const std::string& cmdline_str
         }
 
         g_ui.flush(g_win_w, g_win_h);
+        auto pf_ui_end = std::chrono::high_resolution_clock::now();
+        gs.ms_ui = gs.ms_ui * 0.90f +
+            std::chrono::duration<float, std::milli>(pf_ui_end - pf_ui_t0).count() * 0.10f;
+        gs.ms_frame = gs.ms_frame * 0.90f +
+            std::chrono::duration<float, std::milli>(pf_ui_end - frame_start).count() * 0.10f;
         if (g_headless_mode && g_headless_fbo) {
             glFinish();
         } else {
@@ -795,6 +805,7 @@ static int run_app(const std::string& cmdline_str
     }
 
     if (g_preload_thread.joinable()) g_preload_thread.join();
+    g_mob_predictor.stop();
     g_mesh_pool.stop();
     shutdown_headless_fbo();
     g_skin_mgr.shutdown();

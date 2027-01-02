@@ -868,17 +868,64 @@ bool AltoContext::find_open_spot_near(int& ox, int& oy, int& oz, const std::set<
 }
 
 bool AltoContext::find_nearby_block(const std::string& name, int r, int& ox, int& oy, int& oz, const std::set<std::tuple<int, int, int>>* skip) {
+    if (name.empty() || g_blockdata.nNames == 0 || g_blockdata.nStates == 0) return false;
+    uint32_t target_nid = UINT32_MAX;
+    for (uint32_t i = 0; i < g_blockdata.nNames; i++) {
+        if (g_blockdata.names[i] == name) { target_nid = i; break; }
+    }
+    if (target_nid == UINT32_MAX) return false;
+
     int bx = (int)std::floor(g_player.x), by = (int)std::floor(g_player.y + 0.15), bz = (int)std::floor(g_player.z);
+    int x0 = bx - r, x1 = bx + r;
+    int z0 = bz - r, z1 = bz + r;
+    int y0 = by - 4, y1 = by + 10;
+    int min_cx = x0 >> 4, max_cx = x1 >> 4;
+    int min_cz = z0 >> 4, max_cz = z1 >> 4;
+
+    struct ChunkSnap {
+        int cx, cz, minY, nsec;
+        std::shared_ptr<const std::vector<uint16_t>> blocks;
+    };
+    std::vector<ChunkSnap> snaps;
+    snaps.reserve((size_t)((max_cx - min_cx + 1) * (max_cz - min_cz + 1)));
+    {
+        std::shared_lock<std::shared_mutex> l(g_world.mtx);
+        for (int cx = min_cx; cx <= max_cx; cx++) {
+            for (int cz = min_cz; cz <= max_cz; cz++) {
+                auto it = g_world.chunks.find(World::key(cx, cz));
+                if (it != g_world.chunks.end() && it->second && it->second->blocks) {
+                    snaps.push_back({cx, cz, it->second->minY, it->second->nsec, it->second->blocks});
+                }
+            }
+        }
+    }
+
     double best_d = 1e9;
     bool found = false;
-    for (int dy = -4; dy <= 10; dy++) {
-        for (int dx = -r; dx <= r; dx++) {
-            for (int dz = -r; dz <= r; dz++) {
-                int tx = bx + dx, ty = by + dy, tz = bz + dz;
-                if (skip && skip->count({tx, ty, tz})) continue;
-                const std::string* pn = g_blockdata.name_of(g_world.get(tx, ty, tz));
-                if (pn && *pn == name) {
-                    double d = std::hypot((double)dx, (double)dz) + std::abs(dy) * 0.5;
+    for (const auto& cs : snaps) {
+        const auto& blks = *cs.blocks;
+        int cy_lo = std::max(y0, cs.minY);
+        int cy_hi = std::min(y1, cs.minY + cs.nsec * 16 - 1);
+        int lx_lo = std::max(0, x0 - cs.cx * 16);
+        int lx_hi = std::min(15, x1 - cs.cx * 16);
+        int lz_lo = std::max(0, z0 - cs.cz * 16);
+        int lz_hi = std::min(15, z1 - cs.cz * 16);
+        for (int ty = cy_lo; ty <= cy_hi; ty++) {
+            int ry_off = (ty - cs.minY) * 256;
+            int dy = ty - by;
+            double dy_pen = std::abs(dy) * 0.5;
+            for (int lz = lz_lo; lz <= lz_hi; lz++) {
+                int tz = cs.cz * 16 + lz;
+                int row_off = ry_off + lz * 16;
+                int dz = tz - bz;
+                for (int lx = lx_lo; lx <= lx_hi; lx++) {
+                    uint16_t st = blks[(size_t)(row_off + lx)];
+                    if (st == 0 || st >= g_blockdata.nStates) continue;
+                    if (g_blockdata.states[st].name != target_nid) continue;
+                    int tx = cs.cx * 16 + lx;
+                    if (skip && skip->count({tx, ty, tz})) continue;
+                    int dx = tx - bx;
+                    double d = std::hypot((double)dx, (double)dz) + dy_pen;
                     if (d < best_d) {
                         best_d = d; ox = tx; oy = ty; oz = tz; found = true;
                     }
@@ -1589,114 +1636,212 @@ protected:
             tgt_ticks_ = 0;
             air_miss_ticks_ = 0;
             best_tgt_dist_ = 1e9;
-            auto is_soft_exposed = [&](int ax, int ay, int az) -> bool {
-                if (is_block_passable_for_place(ax, ay, az)) return true;
-                if (is_log_target) {
-                    const std::string* apn = g_blockdata.name_of(g_world.get(ax, ay, az));
-                    if (apn && ends_with(*apn, "_leaves")) return true;
-                }
-                return false;
+            ensure_target_masks();
+
+            struct GridSlot {
+                int minY = -64, nsec = 0;
+                std::shared_ptr<const std::vector<uint16_t>> blocks;
             };
-            auto is_water_at = [&](int wx, int wy, int wz) -> bool {
-                uint16_t wst = g_world.get(wx, wy, wz);
-                return wst < g_blockdata.nStates && g_blockdata.states[wst].fluid == 1;
-            };
-            auto is_lava_at = [&](int wx, int wy, int wz) -> bool {
-                uint16_t wst = g_world.get(wx, wy, wz);
-                return wst < g_blockdata.nStates && g_blockdata.states[wst].fluid == 2;
-            };
-            auto has_lava_hazard = [&](int ox, int oy, int oz) -> bool {
-                return is_lava_at(ox + 1, oy, oz) || is_lava_at(ox - 1, oy, oz) ||
-                       is_lava_at(ox, oy + 1, oz) || is_lava_at(ox, oy - 1, oz) ||
-                       is_lava_at(ox, oy, oz + 1) || is_lava_at(ox, oy, oz - 1) ||
-                       is_lava_at(ox, oy - 2, oz);
-            };
-            auto has_ground_support_near_log = [&](int ox, int oy, int oz) -> bool {
-                for (int dy2 = -4; dy2 <= -1; dy2++) {
-                    int y2 = oy + dy2;
-                    for (int dx2 = -2; dx2 <= 2; dx2++) {
-                        for (int dz2 = -2; dz2 <= 2; dz2++) {
-                            int x2 = ox + dx2, z2 = oz + dz2;
-                            if (!is_block_passable_for_place(x2, y2, z2) &&
-                                is_block_passable_for_place(x2, y2 + 1, z2) &&
-                                is_block_passable_for_place(x2, y2 + 2, z2)) {
-                                return true;
+            auto scan_grid_radius = [&](int radius, int dy_lo, int dy_hi, bool allow_deep_unstraight, bool skip_floating_high, int y_step, double& best_sc) {
+                int x0 = px - radius, x1 = px + radius;
+                int z0 = pz - radius, z1 = pz + radius;
+                int y0 = std::max(-58, py + dy_lo);
+                int y1 = py + dy_hi;
+                if (y1 < y0) return;
+                int min_cx = (x0 - 2) >> 4, max_cx = (x1 + 2) >> 4;
+                int min_cz = (z0 - 2) >> 4, max_cz = (z1 + 2) >> 4;
+                int nx = max_cx - min_cx + 1;
+                int nz = max_cz - min_cz + 1;
+                std::vector<GridSlot> grid((size_t)(nx * nz));
+                {
+                    std::shared_lock<std::shared_mutex> l(g_world.mtx);
+                    for (int cx = min_cx; cx <= max_cx; cx++) {
+                        int ox_i = (cx - min_cx) * nz;
+                        for (int cz = min_cz; cz <= max_cz; cz++) {
+                            auto it = g_world.chunks.find(World::key(cx, cz));
+                            if (it != g_world.chunks.end() && it->second && it->second->blocks) {
+                                GridSlot& gs = grid[(size_t)(ox_i + (cz - min_cz))];
+                                gs.minY = it->second->minY;
+                                gs.nsec = it->second->nsec;
+                                gs.blocks = it->second->blocks;
                             }
                         }
                     }
                 }
-                return false;
-            };
-            auto log_extra_penalty = [&](int ox, int oy, int oz, bool skip_floating_high) -> double {
-                if (!is_log_target) return 0.0;
-                double pen = 0.0;
-                if (valid_pos(ox, oy - 1, oz)) pen += 18.0; // always mine lower trunk logs first
-                if (!has_ground_support_near_log(ox, oy, oz)) {
-                    if (skip_floating_high && oy > py + 3) return -1.0; // unreachable floating canopy log
-                    pen += 80.0;
+                auto fast_get = [&](int x, int y, int z) -> uint16_t {
+                    int cx = (x >> 4) - min_cx;
+                    int cz = (z >> 4) - min_cz;
+                    if ((unsigned)cx >= (unsigned)nx || (unsigned)cz >= (unsigned)nz) return 0;
+                    const GridSlot& gs = grid[(size_t)(cx * nz + cz)];
+                    if (!gs.blocks) return 0;
+                    int ry = y - gs.minY;
+                    if ((unsigned)ry >= (unsigned)(gs.nsec * 16)) return 0;
+                    return (*gs.blocks)[(size_t)((ry * 16 + (z & 15)) * 16 + (x & 15))];
+                };
+                auto fast_passable = [&](int ax, int ay, int az) -> bool {
+                    uint16_t st = fast_get(ax, ay, az);
+                    if (st == 0 || g_blockdata.is_air(st)) return true;
+                    const Model* m = g_blockdata.model_of(st);
+                    return !m || (m->flags & 1);
+                };
+                auto fast_solid = [&](int ax, int ay, int az) -> bool {
+                    uint16_t st = fast_get(ax, ay, az);
+                    if (st == 0 || g_blockdata.is_air(st)) return false;
+                    if (st < g_blockdata.nStates && g_blockdata.states[st].fluid != 0) return false;
+                    const Model* m = g_blockdata.model_of(st);
+                    return m && !(m->flags & 1);
+                };
+                auto is_soft_exposed = [&](int ax, int ay, int az) -> bool {
+                    uint16_t st = fast_get(ax, ay, az);
+                    if (st == 0 || g_blockdata.is_air(st)) return true;
+                    const Model* m = g_blockdata.model_of(st);
+                    if (!m || (m->flags & 1)) return true;
+                    return is_log_target && st < leaves_mask_.size() && leaves_mask_[st];
+                };
+                auto is_water_at = [&](int wx, int wy, int wz) -> bool {
+                    uint16_t wst = fast_get(wx, wy, wz);
+                    return wst < g_blockdata.nStates && g_blockdata.states[wst].fluid == 1;
+                };
+                auto is_lava_at = [&](int wx, int wy, int wz) -> bool {
+                    uint16_t wst = fast_get(wx, wy, wz);
+                    return wst < g_blockdata.nStates && g_blockdata.states[wst].fluid == 2;
+                };
+                auto has_lava_hazard = [&](int ox, int oy, int oz) -> bool {
+                    return is_lava_at(ox + 1, oy, oz) || is_lava_at(ox - 1, oy, oz) ||
+                           is_lava_at(ox, oy + 1, oz) || is_lava_at(ox, oy - 1, oz) ||
+                           is_lava_at(ox, oy, oz + 1) || is_lava_at(ox, oy, oz - 1) ||
+                           is_lava_at(ox, oy - 2, oz);
+                };
+                auto fast_col_safe_down = [&](int col_x, int start_y, int target_y, int col_z) -> bool {
+                    int min_y = std::max(target_y - 2, start_y - 18);
+                    static const int adj[5][2] = {{0,0}, {1,0}, {-1,0}, {0,1}, {0,-1}};
+                    for (int y = start_y - 1; y >= min_y; y--) {
+                        for (int i = 0; i < 5; i++) {
+                            uint16_t st = fast_get(col_x + adj[i][0], y, col_z + adj[i][1]);
+                            if (st < g_blockdata.nStates && (g_blockdata.states[st].fluid == 2 || g_blockdata.states[st].fluid == 1)) return false;
+                            if (i == 0 && st < bedrock_mask_.size() && bedrock_mask_[st]) return false;
+                        }
+                    }
+                    int air_run = 0;
+                    for (int y = start_y - 2; y >= min_y; y--) {
+                        uint16_t st = fast_get(col_x, y, col_z);
+                        bool water = (st < g_blockdata.nStates && g_blockdata.states[st].fluid == 1);
+                        bool solid = fast_solid(col_x, y, col_z);
+                        if (!solid && !water) {
+                            if (++air_run >= 6) return false;
+                        } else {
+                            air_run = 0;
+                        }
+                    }
+                    return true;
+                };
+                auto has_ground_support_near_log = [&](int ox, int oy, int oz) -> bool {
+                    for (int dy2 = -4; dy2 <= -1; dy2++) {
+                        int y2 = oy + dy2;
+                        for (int dx2 = -2; dx2 <= 2; dx2++) {
+                            for (int dz2 = -2; dz2 <= 2; dz2++) {
+                                int x2 = ox + dx2, z2 = oz + dz2;
+                                if (!fast_passable(x2, y2, z2) &&
+                                    fast_passable(x2, y2 + 1, z2) &&
+                                    fast_passable(x2, y2 + 2, z2)) {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                    return false;
+                };
+                auto log_extra_penalty = [&](int ox, int oy, int oz) -> double {
+                    if (!is_log_target) return 0.0;
+                    double pen = 0.0;
+                    uint16_t bst = fast_get(ox, oy - 1, oz);
+                    if (bst < target_mask_.size() && target_mask_[bst] && blacklist_.find({ox, oy - 1, oz}) == blacklist_.end()) {
+                        pen += 18.0; // always mine lower trunk logs first
+                    }
+                    if (!has_ground_support_near_log(ox, oy, oz)) {
+                        if (skip_floating_high && oy > py + 3) return -1.0; // unreachable floating canopy log
+                        pen += 80.0;
+                    }
+                    return pen;
+                };
+
+                for (int cx = (x0 >> 4); cx <= (x1 >> 4); cx++) {
+                    int lx_lo = std::max(0, x0 - cx * 16);
+                    int lx_hi = std::min(15, x1 - cx * 16);
+                    int gi_x = (cx - min_cx) * nz;
+                    for (int cz = (z0 >> 4); cz <= (z1 >> 4); cz++) {
+                        const GridSlot& gs = grid[(size_t)(gi_x + (cz - min_cz))];
+                        if (!gs.blocks) continue;
+                        const auto& blks = *gs.blocks;
+                        int cy_lo = std::max(y0, gs.minY);
+                        int cy_hi = std::min(y1, gs.minY + gs.nsec * 16 - 1);
+                        int lz_lo = std::max(0, z0 - cz * 16);
+                        int lz_hi = std::min(15, z1 - cz * 16);
+                        for (int y = cy_lo; y <= cy_hi; y += y_step) {
+                            int ry_off = (y - gs.minY) * 256;
+                            int dy = y - py;
+                            for (int lz = lz_lo; lz <= lz_hi; lz++) {
+                                int z = cz * 16 + lz;
+                                int dz = z - pz;
+                                int row_off = ry_off + lz * 16;
+                                for (int lx = lx_lo; lx <= lx_hi; lx++) {
+                                    uint16_t st = blks[(size_t)(row_off + lx)];
+                                    if (st == 0 || st >= target_mask_.size() || !target_mask_[st]) continue;
+                                    int x = cx * 16 + lx;
+                                    if (blacklist_.find({x, y, z}) != blacklist_.end()) continue;
+                                    bool exposed = is_soft_exposed(x + 1, y, z) || is_soft_exposed(x - 1, y, z) ||
+                                                   is_soft_exposed(x, y + 1, z) || is_soft_exposed(x, y, z + 1) ||
+                                                   is_soft_exposed(x, y, z - 1);
+                                    if (y_step == 1 && y < py - 3 && !exposed &&
+                                        !(allow_deep_unstraight && (py - y > 18)) &&
+                                        !fast_col_safe_down(x, py, y, z)) continue;
+                                    bool w_above = is_water_at(x, y + 1, z);
+                                    if (w_above) continue;
+                                    if (y_step == 1 && is_ore_target) {
+                                        if (has_lava_hazard(x, y, z)) continue;
+                                        auto adj_water_trap = [&](int ax, int ay, int az) -> bool {
+                                            return is_water_at(ax, ay, az) && (is_water_at(ax, ay + 1, az) || !fast_passable(ax, ay + 1, az));
+                                        };
+                                        if (adj_water_trap(x + 1, y, z) || adj_water_trap(x - 1, y, z) ||
+                                            adj_water_trap(x, y, z + 1) || adj_water_trap(x, y, z - 1)) continue;
+                                    }
+                                    double log_pen = log_extra_penalty(x, y, z);
+                                    if (log_pen < 0.0) continue;
+                                    int dx = x - px;
+                                    double sc;
+                                    if (is_deep_ore) {
+                                        sc = std::hypot((double)dx, (double)dz) +
+                                             std::abs(dy) * 1.15 +
+                                             (exposed ? 0.0 : 8.0) +
+                                             (y < -53 ? 35.0 : 0.0);
+                                    } else {
+                                        sc = std::hypot((double)dx, (double)dz) +
+                                             std::abs(dy) * (is_ore_target ? 1.6 : 2.2) +
+                                             (exposed ? 0.0 : 12.0) +
+                                             (w_above ? 28.0 : 0.0) +
+                                             log_pen;
+                                    }
+                                    if (sc < best_sc) {
+                                        best_sc = sc; tx_ = x; ty_ = y; tz_ = z; tgt_exposed_ = exposed; has_tgt_ = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                return pen;
             };
+
             double best_sc = 1e9;
-            auto scan_ores_or_blocks = [&](int radius, int dy_lo, int dy_hi, bool allow_deep_unstraight) {
-                for (int dy = dy_lo; dy <= dy_hi; dy++) {
-                    int y = py + dy;
-                    if (y < -58) continue;
-                    for (int dx = -radius; dx <= radius; dx++) {
-                        for (int dz = -radius; dz <= radius; dz++) {
-                            int x = px + dx, z = pz + dz;
-                            if (!valid_pos(x, y, z)) continue;
-                            bool exposed = is_soft_exposed(x + 1, y, z) || is_soft_exposed(x - 1, y, z) ||
-                                           is_soft_exposed(x, y + 1, z) || is_soft_exposed(x, y, z + 1) ||
-                                           is_soft_exposed(x, y, z - 1);
-                            if (y < py - 3 && !exposed &&
-                                !(allow_deep_unstraight && (py - y > 18)) &&
-                                !is_column_safe_to_dig_down(x, py, y, z)) continue;
-                            bool w_above = is_water_at(x, y + 1, z);
-                            if (w_above) continue;
-                            if (is_ore_target) {
-                                if (has_lava_hazard(x, y, z)) continue;
-                                auto adj_water_trap = [&](int ax, int ay, int az) -> bool {
-                                    return is_water_at(ax, ay, az) && (is_water_at(ax, ay + 1, az) || !is_block_passable_for_place(ax, ay + 1, az));
-                                };
-                                bool adj_deep_w = adj_water_trap(x + 1, y, z) ||
-                                                  adj_water_trap(x - 1, y, z) ||
-                                                  adj_water_trap(x, y, z + 1) ||
-                                                  adj_water_trap(x, y, z - 1);
-                                if (adj_deep_w) continue;
-                            }
-                            double log_pen = log_extra_penalty(x, y, z, true);
-                            if (log_pen < 0.0) continue;
-                            double sc;
-                            if (is_deep_ore) {
-                                sc = std::hypot((double)dx, (double)dz) +
-                                     std::abs(dy) * 1.15 +
-                                     (exposed ? 0.0 : 8.0) +
-                                     (y < -53 ? 35.0 : 0.0);
-                            } else {
-                                sc = std::hypot((double)dx, (double)dz) +
-                                     std::abs(dy) * (is_ore_target ? 1.6 : 2.2) +
-                                     (exposed ? 0.0 : 12.0) +
-                                     (w_above ? 28.0 : 0.0) +
-                                     log_pen;
-                            }
-                            if (sc < best_sc) {
-                                best_sc = sc; tx_ = x; ty_ = y; tz_ = z; tgt_exposed_ = exposed; has_tgt_ = true;
-                            }
-                        }
-                    }
-                }
-            };
             if (is_deep_ore) {
                 int dy_lo = -58 - py;
                 int dy_hi = (py > 24) ? (32 - py) : 16;
                 if (dy_hi < dy_lo) dy_hi = dy_lo;
                 for (int radius : {32, 56}) {
-                    scan_ores_or_blocks(radius, dy_lo, dy_hi, true);
+                    scan_grid_radius(radius, dy_lo, dy_hi, true, true, 1, best_sc);
                     if (has_tgt_) break;
                 }
                 if (!has_tgt_) {
-                    scan_ores_or_blocks(76, dy_lo, std::max(dy_lo, (py > 24 ? 32 : py + 16) - py), true);
+                    scan_grid_radius(76, dy_lo, std::max(dy_lo, (py > 24 ? 32 : py + 16) - py), true, true, 1, best_sc);
                 }
             } else {
                 for (int radius : {28, 44}) {
@@ -1704,35 +1849,12 @@ protected:
                                                : (is_ore_target ? -48 : (is_log_target ? -16 : -22));
                     int dy_hi = (radius <= 28) ? (is_log_target ? 18 : 8)
                                                : (is_log_target ? 28 : 14);
-                    scan_ores_or_blocks(radius, dy_lo, dy_hi, false);
+                    scan_grid_radius(radius, dy_lo, dy_hi, false, true, 1, best_sc);
                     if (has_tgt_) break;
                 }
             }
             if (!has_tgt_ && is_log_target) {
-                // Extra wide sparse-tree scan (e.g. snowy plains/tundra) within loaded chunks
-                const int radius = 72;
-                for (int dy = -12; dy <= 24; dy += 2) {
-                    int y = py + dy;
-                    if (y < -58) continue;
-                    for (int dx = -radius; dx <= radius; dx++) {
-                        for (int dz = -radius; dz <= radius; dz++) {
-                            int x = px + dx, z = pz + dz;
-                            if (!valid_pos(x, y, z)) continue;
-                            if (is_water_at(x, y + 1, z)) continue;
-                            bool exposed = is_soft_exposed(x + 1, y, z) || is_soft_exposed(x - 1, y, z) ||
-                                           is_soft_exposed(x, y + 1, z) || is_soft_exposed(x, y, z + 1) ||
-                                           is_soft_exposed(x, y, z - 1);
-                            double log_pen = log_extra_penalty(x, y, z, false);
-                            double sc = std::hypot((double)dx, (double)dz) +
-                                        std::abs(dy) * 2.2 +
-                                        (exposed ? 0.0 : 12.0) +
-                                        log_pen;
-                            if (sc < best_sc) {
-                                best_sc = sc; tx_ = x; ty_ = y; tz_ = z; tgt_exposed_ = exposed; has_tgt_ = true;
-                            }
-                        }
-                    }
-                }
+                scan_grid_radius(72, -12, 24, false, false, 2, best_sc);
             }
             if (has_tgt_ && g_debug_log_enabled && key_ == "diamond") {
                 log_debug("[ALTO_DIA] target=(" + std::to_string(tx_) + "," + std::to_string(ty_) + "," + std::to_string(tz_) +
@@ -1899,10 +2021,29 @@ private:
         return true;
     }
 
+    void ensure_target_masks() {
+        if (masks_nstates_ == g_blockdata.nStates && !target_mask_.empty()) return;
+        target_mask_.assign(g_blockdata.nStates, 0);
+        leaves_mask_.assign(g_blockdata.nStates, 0);
+        bedrock_mask_.assign(g_blockdata.nStates, 0);
+        for (uint32_t st = 1; st < g_blockdata.nStates; st++) {
+            const std::string* pn = g_blockdata.name_of((uint16_t)st);
+            if (!pn) continue;
+            if (match_block_in_list(*pn, blocks_)) target_mask_[st] = 1;
+            if (ends_with(*pn, "_leaves")) leaves_mask_[st] = 1;
+            if (*pn == "bedrock") bedrock_mask_[st] = 1;
+        }
+        masks_nstates_ = g_blockdata.nStates;
+    }
+
     std::string key_;
     int count_;
     std::vector<std::string> blocks_;
     altoclef_cat::MiningReq req_;
+    uint32_t masks_nstates_ = 0;
+    std::vector<uint8_t> target_mask_;
+    std::vector<uint8_t> leaves_mask_;
+    std::vector<uint8_t> bedrock_mask_;
     bool has_tgt_ = false, tgt_exposed_ = true;
     int tx_ = 0, ty_ = 0, tz_ = 0, tgt_ticks_ = 0;
     uint64_t seen_fail_seq_ = 0;
@@ -3260,9 +3401,14 @@ struct BuildTreeNodeTmp {
     std::vector<BuildTreeNodeTmp> children;
 };
 
+struct TreeBlockCheckCache {
+    bool furn_done = false, has_furn = false;
+    bool tbl_done = false, has_tbl = false;
+};
+
 static BuildTreeNodeTmp build_tree_node_rec(const std::string& raw_key, int count, int depth, int max_depth,
                                             AltoContext& ctx, std::set<std::string>& visiting,
-                                            AltoWorkloadMetrics& metrics) {
+                                            AltoWorkloadMetrics& metrics, TreeBlockCheckCache& bcache) {
     std::string key = raw_key;
     if (key.rfind("minecraft:", 0) == 0) key = key.substr(10);
     BuildTreeNodeTmp res;
@@ -3312,13 +3458,13 @@ static BuildTreeNodeTmp build_tree_node_rec(const std::string& raw_key, int coun
         self_eta = estimate_mine_base_sec(e->name) + unit * (float)need_rem;
         metrics.rem_mine_blocks += need_rem;
         if (e->req == altoclef_cat::MiningReq::WOOD && !ctx.has_mining_req(e->req)) {
-            res.children.push_back(build_tree_node_rec("wooden_pickaxe", 1, depth + 1, max_depth, ctx, visiting, metrics));
+            res.children.push_back(build_tree_node_rec("wooden_pickaxe", 1, depth + 1, max_depth, ctx, visiting, metrics, bcache));
         } else if (e->req == altoclef_cat::MiningReq::STONE && !ctx.has_mining_req(e->req)) {
-            res.children.push_back(build_tree_node_rec("stone_pickaxe", 1, depth + 1, max_depth, ctx, visiting, metrics));
+            res.children.push_back(build_tree_node_rec("stone_pickaxe", 1, depth + 1, max_depth, ctx, visiting, metrics, bcache));
         } else if (e->req == altoclef_cat::MiningReq::IRON && !ctx.has_mining_req(e->req)) {
-            res.children.push_back(build_tree_node_rec("iron_pickaxe", 1, depth + 1, max_depth, ctx, visiting, metrics));
+            res.children.push_back(build_tree_node_rec("iron_pickaxe", 1, depth + 1, max_depth, ctx, visiting, metrics, bcache));
         } else if (e->req == altoclef_cat::MiningReq::DIAMOND && !ctx.has_mining_req(e->req)) {
-            res.children.push_back(build_tree_node_rec("diamond_pickaxe", 1, depth + 1, max_depth, ctx, visiting, metrics));
+            res.children.push_back(build_tree_node_rec("diamond_pickaxe", 1, depth + 1, max_depth, ctx, visiting, metrics, bcache));
         }
     } else if (e->kind == altoclef_cat::ResourceKind::MOB_DROP) {
         res.data.action_zh = std::string(u8"狩猎 ") + altoclef_zh_mob_name(e->mob_entity);
@@ -3330,17 +3476,20 @@ static BuildTreeNodeTmp build_tree_node_rec(const std::string& raw_key, int coun
         self_eta = 8.0f + 10.0f * (float)need_rem;
         metrics.rem_smelt_items += need_rem;
         if (!e->smelt_input.empty()) {
-            res.children.push_back(build_tree_node_rec(e->smelt_input, need_rem, depth + 1, max_depth, ctx, visiting, metrics));
+            res.children.push_back(build_tree_node_rec(e->smelt_input, need_rem, depth + 1, max_depth, ctx, visiting, metrics, bcache));
         }
         int fuel_coal = (need_rem + 7) / 8;
         if (fuel_coal > 0 && ctx.count_fuel_units() < need_rem) {
-            res.children.push_back(build_tree_node_rec("coal", fuel_coal, depth + 1, max_depth, ctx, visiting, metrics));
+            res.children.push_back(build_tree_node_rec("coal", fuel_coal, depth + 1, max_depth, ctx, visiting, metrics, bcache));
         }
-        int dummy_x, dummy_y, dummy_z;
-        bool has_furn = ctx.count_item_key("furnace") > 0 || ctx.has_placed_furnace ||
-                        ctx.find_nearby_block("furnace", 16, dummy_x, dummy_y, dummy_z);
-        if (!has_furn) {
-            res.children.push_back(build_tree_node_rec("furnace", 1, depth + 1, max_depth, ctx, visiting, metrics));
+        if (!bcache.furn_done) {
+            int dummy_x, dummy_y, dummy_z;
+            bcache.has_furn = ctx.count_item_key("furnace") > 0 || ctx.has_placed_furnace ||
+                              ctx.find_nearby_block("furnace", 16, dummy_x, dummy_y, dummy_z);
+            bcache.furn_done = true;
+        }
+        if (!bcache.has_furn) {
+            res.children.push_back(build_tree_node_rec("furnace", 1, depth + 1, max_depth, ctx, visiting, metrics, bcache));
         }
     } else {
         int out_c = std::max(1, e->output_count);
@@ -3357,14 +3506,17 @@ static BuildTreeNodeTmp build_tree_node_rec(const std::string& raw_key, int coun
             need[sk] += crafts;
         }
         for (const auto& ik : order) {
-            res.children.push_back(build_tree_node_rec(ik, need[ik], depth + 1, max_depth, ctx, visiting, metrics));
+            res.children.push_back(build_tree_node_rec(ik, need[ik], depth + 1, max_depth, ctx, visiting, metrics, bcache));
         }
         if (!is_2x2) {
-            int dummy_x, dummy_y, dummy_z;
-            bool has_tbl = ctx.count_item_key("crafting_table") > 0 || ctx.has_placed_table ||
-                           ctx.find_nearby_block("crafting_table", 16, dummy_x, dummy_y, dummy_z);
-            if (!has_tbl) {
-                res.children.push_back(build_tree_node_rec("crafting_table", 1, depth + 1, max_depth, ctx, visiting, metrics));
+            if (!bcache.tbl_done) {
+                int dummy_x, dummy_y, dummy_z;
+                bcache.has_tbl = ctx.count_item_key("crafting_table") > 0 || ctx.has_placed_table ||
+                                 ctx.find_nearby_block("crafting_table", 16, dummy_x, dummy_y, dummy_z);
+                bcache.tbl_done = true;
+            }
+            if (!bcache.has_tbl) {
+                res.children.push_back(build_tree_node_rec("crafting_table", 1, depth + 1, max_depth, ctx, visiting, metrics, bcache));
             }
         }
     }
@@ -3420,9 +3572,10 @@ void altoclef_build_task_tree(const std::vector<std::pair<std::string, int>>& ta
     out_metrics = AltoWorkloadMetrics{};
     std::vector<BuildTreeNodeTmp> roots;
     roots.reserve(targets.size());
+    TreeBlockCheckCache bcache;
     for (const auto& kv : targets) {
         std::set<std::string> visiting;
-        BuildTreeNodeTmp r = build_tree_node_rec(kv.first, std::max(1, kv.second), 0, 6, ctx, visiting, out_metrics);
+        BuildTreeNodeTmp r = build_tree_node_rec(kv.first, std::max(1, kv.second), 0, 6, ctx, visiting, out_metrics, bcache);
         if (r.data.status != TaskNodeStatus::DONE) out_metrics.total_eta_sec += r.data.eta_sec;
         roots.push_back(std::move(r));
     }

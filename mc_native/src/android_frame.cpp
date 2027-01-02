@@ -281,6 +281,7 @@ void mc_android_shutdown() {
     if (!g_android_inited) return;
     g_android_inited = false;
     join_bg_cpu_preload();
+    g_mob_predictor.stop();
     g_mesh_pool.stop();
     g_skin_mgr.shutdown();
     g_client.disconnect();

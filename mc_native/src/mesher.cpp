@@ -274,7 +274,7 @@ void ChunkMesher::tick_animations(double dt, bool enabled) {
         int cur_tick = (int)std::floor(anim_clock_ticks_);
         double frac_tick = anim_clock_ticks_ - (double)cur_tick;
 
-        glBindTexture(GL_TEXTURE_2D, terrain_tex);
+        bool bound_tex = false;
         static uint8_t m0[16 * 16 * 4], m1[8 * 8 * 4], m2[4 * 4 * 4], m3[2 * 2 * 4];
 #ifdef __ANDROID__
         int updated_this_frame = 0;
@@ -285,13 +285,17 @@ void ChunkMesher::tick_animations(double dt, bool enabled) {
 #ifdef __ANDROID__
             int state_key = (int)(t / 4); // 5 Hz throttle on mobile to prevent Adreno texture ghosting
 #else
-            int state_key = at.interpolate ? (int)(anim_clock_ticks_ * 4.0) : (int)t;
+            int state_key = (int)t; // Vanilla 20 Hz sprite animation cadence (avoids 80 Hz glTexSubImage2D stalls)
 #endif
             if (state_key == at.last_tick_state) continue;
 #ifdef __ANDROID__
             if (updated_this_frame >= 4) continue;
             updated_this_frame++;
 #endif
+            if (!bound_tex) {
+                glBindTexture(GL_TEXTURE_2D, terrain_tex);
+                bound_tex = true;
+            }
             at.last_tick_state = state_key;
 
             uint32_t acc = 0;

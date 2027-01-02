@@ -992,11 +992,18 @@ void run_game_ticks(GameLoopState& gs, double frame_now_t, double dt) {
                     }
                 }
 
-                // Deterministic mob trajectory & action predictor (20 Hz imminent pass, 5 Hz A* rollout)
+                // Deterministic mob trajectory & action predictor (gated: only runs when enabled or automation avoids mobs)
                 if (!is_dead) {
                     const auto* mpm = g_meteor.find("mobpredict");
-                    float pred_hor = (mpm) ? mpm->get_float("horizon", 6.0f) : 6.0f;
-                    g_mob_predictor.update_tick(g_world, g_blockdata, g_player, g_client, g_baritone, pred_hor);
+                    bool need_pred = (mpm && mpm->enabled) ||
+                                     (((g_baritone.is_running() && !g_baritone.paused) || g_altoclef.active) &&
+                                      g_settings.baritone_avoid_mobs);
+                    if (need_pred) {
+                        float pred_hor = (mpm) ? mpm->get_float("horizon", 6.0f) : 6.0f;
+                        g_mob_predictor.update_tick(g_world, g_blockdata, g_player, g_client, g_baritone, pred_hor);
+                    } else {
+                        g_mob_predictor.clear();
+                    }
                 }
 
                 // Arrow Dodge & Hostile Mob Avoidance (forward-momentum preserving during Baritone)
