@@ -144,6 +144,14 @@ std::vector<PathThreat> collect_baritone_threats() {
         bool is_cr = (en == "creeper");
         threats.push_back({e.x, e.y, e.z, is_cr ? 7.0 : 5.5, is_cr ? 95.0 : 45.0});
     }
+    const auto* mpm = g_meteor.find("mobpredict");
+    if (!mpm || mpm->get_bool("path_avoid", true)) {
+        std::vector<MobDangerPoint> dps;
+        g_mob_predictor.copy_danger_points(dps);
+        for (const auto& dp : dps) {
+            threats.push_back({(double)dp.x, (double)dp.y, (double)dp.z, (double)dp.radius, (double)dp.penalty});
+        }
+    }
     return threats;
 }
 void baritone_log_line(const std::string& s) {

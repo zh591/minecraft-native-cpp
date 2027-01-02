@@ -563,6 +563,54 @@ void render_world_3d(GameLoopState& gs, const Mat4& proj, const Mat4& view,
                 }
             }
         }
+        if (const auto* mpm = g_meteor.find("mobpredict")) {
+            if (mpm->enabled && mpm->get_bool("render_paths", true) && render_world) {
+                std::vector<MobPrediction> mps;
+                g_mob_predictor.copy_predictions(mps);
+                std::vector<float> lverts;
+                std::vector<float> aim_lines;
+                for (const auto& mp : mps) {
+                    if (mp.path.size() >= 2) {
+                        lverts.clear();
+                        lverts.reserve(mp.path.size() * 3);
+                        for (const auto& pt : mp.path) {
+                            lverts.push_back(pt.x);
+                            lverts.push_back(pt.y + 0.25f);
+                            lverts.push_back(pt.z);
+                        }
+                        if (mp.kind == MobPredKind::CREEPER) {
+                            if (mp.creeper_swelling)
+                                g_sel_renderer.render_path_lines(proj, view, lverts, 1.0f, 0.15f, 0.15f, 0.98f, 3.6f);
+                            else
+                                g_sel_renderer.render_path_lines(proj, view, lverts, 0.25f, 1.0f, 0.30f, 0.92f, 2.6f);
+                        } else if (mp.kind == MobPredKind::SKELETON_RANGED) {
+                            g_sel_renderer.render_path_lines(proj, view, lverts, 0.25f, 0.88f, 1.0f, 0.85f, 2.4f);
+                        } else if (mp.is_baby) {
+                            g_sel_renderer.render_path_lines(proj, view, lverts, 1.0f, 0.25f, 0.55f, 0.95f, 3.0f);
+                        } else {
+                            g_sel_renderer.render_path_lines(proj, view, lverts, 1.0f, 0.62f, 0.12f, 0.92f, 2.8f);
+                        }
+                    }
+                    if (mp.kind == MobPredKind::SKELETON_RANGED && mp.bow_drawing) {
+                        aim_lines.push_back((float)mp.cur_x);
+                        aim_lines.push_back((float)mp.cur_y + 1.55f);
+                        aim_lines.push_back((float)mp.cur_z);
+                        aim_lines.push_back((float)mp.aim_x);
+                        aim_lines.push_back((float)mp.aim_y);
+                        aim_lines.push_back((float)mp.aim_z);
+                    }
+                    if (mp.has_intercept) {
+                        g_sel_renderer.render_box_aabb(proj, view,
+                                                       mp.intercept_x - 0.35f, mp.intercept_y, mp.intercept_z - 0.35f,
+                                                       mp.intercept_x + 0.35f, mp.intercept_y + 1.8f, mp.intercept_z + 0.35f,
+                                                       1.0f, 0.12f, 0.12f, 0.95f, false, 2.8f);
+                    }
+                }
+                if (!aim_lines.empty()) {
+                    g_sel_renderer.render_line_segments(proj, view, aim_lines, 1.0f, 0.15f, 0.15f, 0.92f, 2.2f, false);
+                }
+            }
+        }
 
         // 4a-2. Vanilla F3+G Chunk Borders & F3+B Entity Hitboxes
         if (g_show_chunk_borders && render_world) {

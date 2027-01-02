@@ -1825,6 +1825,12 @@ void NetClient::on_play(int id, Reader& r, double pkt_t,
                         if (it != entities.end() && (it->second.type == 73 || it->second.type == 60)) {
                             it->second.item_frame_rotation = iv & 7;
                         }
+                    } else if (index == 16) {
+                        std::lock_guard<std::mutex> l(entitiesMtx);
+                        auto it = entities.find(eid);
+                        if (it != entities.end() && it->second.type == 32) {
+                            it->second.creeper_swell = (int8_t)iv;
+                        }
                     }
                 }
             } else if (type_id == 2) { // LONG
@@ -1864,6 +1870,15 @@ void NetClient::on_play(int id, Reader& r, double pkt_t,
                         it->second.in_ground = (bv != 0);
                         if (it->second.in_ground) {
                             it->second.mvx = it->second.mvy = it->second.mvz = 0.0;
+                        }
+                    }
+                } else if (r.ok && index == 16) {
+                    std::lock_guard<std::mutex> l(entitiesMtx);
+                    auto it = entities.find(eid);
+                    if (it != entities.end()) {
+                        int et = it->second.type;
+                        if (et == 151 || et == 67 || et == 38 || et == 154 || et == 155) {
+                            it->second.is_baby = (bv != 0);
                         }
                     }
                 }

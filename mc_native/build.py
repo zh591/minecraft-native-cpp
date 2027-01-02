@@ -28,6 +28,7 @@ CPP_UNITS = [
     "main.cpp",
     "headless_tests.cpp",
     "pathfinder.cpp",
+    "mob_predictor.cpp",
     "altoclef.cpp",
     "altoclef_tasks.cpp",
     "items_and_combat.cpp",

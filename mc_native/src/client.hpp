@@ -527,6 +527,9 @@ struct Entity {
     float hurt_time = 0.0f;
     float hurt_dir = 0.0f;
     float bow_draw_time = 0.0f;
+    int8_t creeper_swell = -1;
+    float creeper_fuse = 0.0f;
+    bool is_baby = false;
     float death_time = 0.0f;
     bool death_fx_spawned = false;
     int data = 0;
@@ -1002,6 +1005,11 @@ public:
                 e.bow_draw_time = std::min(1.0f, e.bow_draw_time + 0.05f);
             } else {
                 e.bow_draw_time = std::max(0.0f, e.bow_draw_time - 0.15f);
+            }
+            if (e.creeper_swell > 0) {
+                e.creeper_fuse = std::min(1.5f, e.creeper_fuse + 0.05f);
+            } else {
+                e.creeper_fuse = std::max(0.0f, e.creeper_fuse - 0.05f);
             }
             if (e.death_time > 0.0f) {
                 e.death_time += 0.05f;

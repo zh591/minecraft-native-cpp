@@ -300,6 +300,12 @@ public:
             fset("range", u8"预警距离", 24.0f, 10.0f, 40.0f),
             bset("sprint", u8"疾跑闪避", true)
         });
+        add("mobpredict", u8"怪物轨迹预测", "MobPredict", u8"纯规则物理推演僵尸/骷髅/苦力怕未来轨迹、预判放箭与寻路避险", MeteorCat::COMBAT, 0, {
+            fset("horizon", u8"预测时长(秒)", 6.0f, 2.0f, 12.0f),
+            bset("render_paths", u8"3D预测轨迹线", true),
+            bset("pre_dodge", u8"小白拉弓提前闪避", true),
+            bset("path_avoid", u8"寻路提前避开交汇点", true)
+        });
 
         // --- PLAYER ---
         add("autoeat", u8"自动进食", "AutoEat", u8"饥饿值或生命较低时自动切换到食物并食用", MeteorCat::PLAYER, 0, {

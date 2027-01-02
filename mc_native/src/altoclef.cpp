@@ -955,9 +955,12 @@ public:
                 return;
             }
 
-            // Zigzag-sprint toward shooter (±35 deg alternating every 12 ticks), weaving around live arrows
-            double dx = tgt_x_ - g_player.x;
-            double dz = tgt_z_ - g_player.z;
+            // Zigzag-sprint toward shooter's predicted intercept pos (±35 deg alternating every 12 ticks)
+            double aim_tx = tgt_x_, aim_ty = tgt_y_, aim_tz = tgt_z_;
+            (void)aim_ty;
+            g_mob_predictor.get_predicted_mob_pos(tgt_eid_, 0.45f, aim_tx, aim_ty, aim_tz);
+            double dx = aim_tx - g_player.x;
+            double dz = aim_tz - g_player.z;
             double base_yaw = std::atan2(-dx, -dz);
             double zig_sign = ((zigzag_tick_ / 12) & 1) ? -1.0 : 1.0;
             double weave_ang = zig_sign * 0.610865; // 35 degrees

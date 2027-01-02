@@ -9,6 +9,7 @@
 #include "mesher.hpp"
 #include "physics.hpp"
 #include "pathfinder.hpp"
+#include "mob_predictor.hpp"
 #include "skin_manager.hpp"
 #include "entity_renderer.hpp"
 #include "particles.hpp"
@@ -376,6 +377,7 @@ inline std::atomic<int> g_selected_slot_atomic{0};
 inline NetClient g_client(&g_world);
 inline FreecamState g_freecam;
 inline BaritonePathfinder g_baritone;
+inline MobPredictor g_mob_predictor;
 inline AltoClefBrain g_altoclef;
 inline RecipeBookState g_recipe_book;
 inline CreativeInventoryState g_creative_inv;

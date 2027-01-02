@@ -992,6 +992,13 @@ void run_game_ticks(GameLoopState& gs, double frame_now_t, double dt) {
                     }
                 }
 
+                // Deterministic mob trajectory & action predictor (20 Hz imminent pass, 5 Hz A* rollout)
+                if (!is_dead) {
+                    const auto* mpm = g_meteor.find("mobpredict");
+                    float pred_hor = (mpm) ? mpm->get_float("horizon", 6.0f) : 6.0f;
+                    g_mob_predictor.update_tick(g_world, g_blockdata, g_player, g_client, g_baritone, pred_hor);
+                }
+
                 // Arrow Dodge & Hostile Mob Avoidance (forward-momentum preserving during Baritone)
                 bool bar_active = g_baritone.is_running() && !g_baritone.paused;
                 bool bar_moving = bar_active && (kw || ks || ka || kd);
@@ -1102,6 +1109,59 @@ void run_game_ticks(GameLoopState& gs, double frame_now_t, double dt) {
                         if (g_debug_log_enabled) {
                             log_debug("[ARROW_DODGE] t_impact=" + std::to_string(best_hit_t) +
                                       " dir=(" + std::to_string(dodge_x) + "," + std::to_string(dodge_z) + ")");
+                        }
+                    }
+                }
+
+                // Pre-emptive sidestep right before a drawing skeleton releases its arrow (16..20 ticks)
+                if (do_arrow_dodge && !evading_arrow) {
+                    const auto* mpm = g_meteor.find("mobpredict");
+                    bool allow_pre = (!mpm || mpm->get_bool("pre_dodge", true));
+                    bool want_pre = (mpm && mpm->enabled && allow_pre) ||
+                                    ((bar_active || g_altoclef.active) && g_settings.baritone_avoid_mobs && allow_pre);
+                    ImminentSkeletonShot shot;
+                    if (want_pre && g_mob_predictor.get_imminent_skeleton_shot(shot)) {
+                        double adx = shot.aim_x - shot.sx, adz = shot.aim_z - shot.sz;
+                        double ah = std::max(1e-4, std::hypot(adx, adz));
+                        double rx = -adz / ah, rz = adx / ah;
+                        double side = ((shot.eid & 1) ? 1.0 : -1.0);
+                        double dx_e = rx * side, dz_e = rz * side;
+                        if (!is_safe_evade_dir(dx_e, dz_e) && is_safe_evade_dir(-dx_e, -dz_e)) {
+                            dx_e = -dx_e; dz_e = -dz_e;
+                        }
+                        if (is_safe_evade_dir(dx_e, dz_e)) {
+                            g_player.yaw = (float)std::atan2(-dx_e, -dz_e);
+                            kw = true; ks = ka = kd = false;
+                            kct = !g_is_eating;
+                            if (g_player.h_collision && g_player.on_ground) ksp = true;
+                            g_mining.active = false;
+                            evading_arrow = true;
+                            if (g_debug_log_enabled) {
+                                log_debug("[PRED_PRE_DODGE] skel=" + std::to_string(shot.eid) +
+                                          " eta=" + std::to_string(shot.eta_sec));
+                            }
+                        }
+                    }
+                }
+
+                // Swelling creeper fuse escape (30-tick / 1.5s deterministic countdown)
+                if (do_mob_avoid && !evading_arrow) {
+                    ImminentCreeper ic;
+                    if (g_mob_predictor.get_imminent_creeper(ic) && ic.eta_sec <= 1.25f && ic.dist < 6.8) {
+                        double fx = g_player.x - ic.cx, fz = g_player.z - ic.cz;
+                        double fd = std::max(1e-4, std::hypot(fx, fz));
+                        fx /= fd; fz /= fd;
+                        if (is_safe_evade_dir(fx, fz)) {
+                            g_player.yaw = (float)std::atan2(-fx, -fz);
+                            kw = true; ks = ka = kd = false;
+                            kct = !g_is_eating;
+                            if (g_player.h_collision && g_player.on_ground) ksp = true;
+                            g_mining.active = false;
+                            evading_arrow = true;
+                            if (g_debug_log_enabled) {
+                                log_debug("[PRED_CREEPER_FLEE] eid=" + std::to_string(ic.eid) +
+                                          " eta=" + std::to_string(ic.eta_sec) + " d=" + std::to_string(ic.dist));
+                            }
                         }
                     }
                 }
