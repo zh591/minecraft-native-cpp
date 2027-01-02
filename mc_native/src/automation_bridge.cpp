@@ -378,7 +378,8 @@ void handle_baritone_command_single(const std::string& raw) {
         std::string tok;
         while (riss >> tok) {
             for (char& c : tok) c = (char)std::tolower((unsigned char)c);
-            int cnt = 1;
+            if (altoclef_is_food_pts_key(tok)) tok = "food_pts";
+            int cnt = (tok == "food_pts") ? 20 : 1;
             std::streampos pos_before = riss.tellg();
             std::string nxt;
             if (riss >> nxt) {
@@ -396,6 +397,10 @@ void handle_baritone_command_single(const std::string& raw) {
         }
         if (!items.empty()) g_altoclef.start_get_items(items);
         else g_client.add_chat((const char*)u8"[AltoClef] 用法: @get <物品/方块名> [数量] ...");
+    } else if (cmd == "food") {
+        int pts = 20;
+        try { std::string tok; if (iss >> tok) pts = std::max(1, std::stoi(tok)); } catch (...) {}
+        g_altoclef.start_get_item("food_pts", pts);
     } else if (cmd == "alto" || cmd == "survive") {
         std::string sub;
         iss >> sub;
@@ -407,9 +412,9 @@ void handle_baritone_command_single(const std::string& raw) {
         } else if (sub_l == "shelter" || sub_l == "box") {
             g_altoclef.trigger_shelter_now();
         } else if (sub_l == "food") {
-            int pts = 30;
-            try { if (iss >> sub) pts = std::stoi(sub); } catch (...) {}
-            g_altoclef.start_food_only(pts);
+            int pts = 20;
+            try { if (iss >> sub) pts = std::max(1, std::stoi(sub)); } catch (...) {}
+            g_altoclef.start_get_item("food_pts", pts);
         } else if (sub_l == "get") {
             std::string item_k;
             if (iss >> item_k) {

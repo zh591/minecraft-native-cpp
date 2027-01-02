@@ -2,7 +2,9 @@
 // In-process embedded Pumpkin 26.2 server manager (zero extracted binaries; writes only worlds/<name>/)
 #include "platform.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -87,12 +89,13 @@ struct SingleplayerWorldOptions {
             (const char*)u8"默认地形", (const char*)u8"超平坦(草地)", (const char*)u8"超平坦(红石)"
         };
         std::string s = hardcore ? std::string((const char*)u8"极限模式")
-                                 : std::string(kGm[std::clamp(gamemode, 0, 3)]);
-        s += " · ";
-        s += hardcore ? (const char*)u8"困难(锁定)" : kDiff[std::clamp(difficulty, 0, 3)];
-        s += " · ";
+                                 : (std::string(kGm[std::clamp(gamemode, 0, 3)]) + (const char*)u8"模式");
+        s += (const char*)u8"，";
+        s += hardcore ? (const char*)u8"困难" : kDiff[std::clamp(difficulty, 0, 3)];
+        s += (const char*)u8"，";
         s += kType[std::clamp(world_type, 0, 2)];
-        if (allow_cheats) s += (const char*)u8" · 命令";
+        if (allow_cheats) s += (const char*)u8"，作弊";
+        s += (const char*)u8"，版本：26.2";
         return s;
     }
 };
@@ -114,6 +117,8 @@ public:
     struct WorldEntry {
         std::string name;
         std::string path;
+        std::string mtime_str;
+        std::string icon_path;
         uint64_t mtime = 0;
         SingleplayerWorldOptions opts;
         bool has_meta = false;
@@ -152,6 +157,36 @@ public:
         return exe_worlds_root_path().u8string();
     }
 
+    static std::string make_unique_world_folder(const std::string& raw_name) {
+        namespace fs = std::filesystem;
+        std::string base = sanitize_folder_name(raw_name);
+        std::error_code ec;
+        fs::path root = exe_worlds_root_path();
+        if (!fs::exists(root / fs::u8path(base), ec)) return base;
+        for (int n = 1; n < 10000; n++) {
+            std::string cand = base + " (" + std::to_string(n) + ")";
+            if (!fs::exists(root / fs::u8path(cand), ec)) return cand;
+        }
+        return base + " (" + std::to_string(std::time(nullptr)) + ")";
+    }
+
+    static std::string format_mtime(const std::filesystem::file_time_type& ft) {
+        using namespace std::chrono;
+        auto sctp = time_point_cast<system_clock::duration>(
+            ft - std::filesystem::file_time_type::clock::now() + system_clock::now());
+        std::time_t tt = system_clock::to_time_t(sctp);
+        std::tm tmv{};
+#ifdef _WIN32
+        localtime_s(&tmv, &tt);
+#else
+        localtime_r(&tt, &tmv);
+#endif
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%04d/%02d/%02d %02d:%02d",
+                      tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour, tmv.tm_min);
+        return std::string(buf);
+    }
+
     std::vector<WorldEntry> scan_worlds(const std::string&) const {
         std::vector<WorldEntry> res;
         namespace fs = std::filesystem;
@@ -166,9 +201,14 @@ public:
             we.name = entry.path().filename().u8string();
             we.path = entry.path().u8string();
             we.has_meta = we.opts.load_from_dir(entry.path());
+            fs::path icon_p = entry.path() / "icon.png";
+            if (fs::exists(icon_p, ec) && fs::is_regular_file(icon_p, ec)) {
+                we.icon_path = icon_p.u8string();
+            }
             auto ft = entry.last_write_time(ec);
             if (!ec) {
                 we.mtime = (uint64_t)ft.time_since_epoch().count();
+                we.mtime_str = format_mtime(ft);
             }
             res.push_back(std::move(we));
         }

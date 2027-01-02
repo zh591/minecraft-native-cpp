@@ -2684,13 +2684,12 @@ protected:
                                         !fast_col_safe_down(x, py, y, z)) continue;
                                     bool w_above = is_water_at(x, y + 1, z);
                                     if (w_above) continue;
+                                    if (y_step == 1 && y < 58 && !is_log_target && !is_leaf_target) {
+                                        if (is_water_at(x + 1, y, z) || is_water_at(x - 1, y, z) ||
+                                            is_water_at(x, y, z + 1) || is_water_at(x, y, z - 1)) continue;
+                                    }
                                     if (y_step == 1 && is_ore_target) {
                                         if (has_lava_hazard(x, y, z)) continue;
-                                        auto adj_water_trap = [&](int ax, int ay, int az) -> bool {
-                                            return is_water_at(ax, ay, az) && (is_water_at(ax, ay + 1, az) || !fast_passable(ax, ay + 1, az));
-                                        };
-                                        if (adj_water_trap(x + 1, y, z) || adj_water_trap(x - 1, y, z) ||
-                                            adj_water_trap(x, y, z + 1) || adj_water_trap(x, y, z - 1)) continue;
                                     }
                                     if (is_leaf_target && !has_ground_support_near_leaf(x, y, z)) continue;
                                     double log_pen = log_extra_penalty(x, y, z);
@@ -2798,6 +2797,28 @@ protected:
         }
         debug_state_ = u8"挖掘 " + altoclef_zh_item_name(key_) + " (" + std::to_string(ctx.count_item_key(key_)) + "/" + std::to_string(count_) + ")";
 
+        if (g_player.in_water && tgt_ticks_ > 90) {
+            blacklist_.insert({tx_, ty_, tz_});
+            // Plug adjacent flowing water block if we have cobblestone/dirt handy
+            int pslot = ctx.pull_to_hotbar([](const std::string& n, int) {
+                return n == "cobblestone" || n == "dirt" || n == "cobbled_deepslate" || n == "netherrack";
+            });
+            if (pslot >= 0) {
+                static const int kD6[6][3] = {{1,0,0},{-1,0,0},{0,0,1},{0,0,-1},{0,1,0},{0,-1,0}};
+                for (int i = 0; i < 6; i++) {
+                    int wx = px + kD6[i][0], wy = py + kD6[i][1], wz = pz + kD6[i][2];
+                    uint16_t wst = g_world.get(wx, wy, wz);
+                    if (wst < g_blockdata.nStates && g_blockdata.states[wst].fluid == 1 && g_blockdata.states[wst].level > 0) {
+                        if (ctx.try_aimed_place(wx, wy, wz, pslot, false)) break;
+                    }
+                }
+            }
+            has_tgt_ = false;
+            tgt_ticks_ = 0;
+            air_miss_ticks_ = 0;
+            best_tgt_dist_ = 1e9;
+            return nullptr;
+        }
         if (air_miss_ticks_ >= 5 ||
             (!is_leaf_target && ty_ > py + 3 && bd <= 2.8 && vdy > 2.85 && tgt_ticks_ > 50)) {
             blacklist_.insert({tx_, ty_, tz_});
@@ -2846,7 +2867,7 @@ protected:
                     }
                 }
             }
-        } else if (ty_ < py - 2 && bd <= 2.5 && is_column_safe_to_dig_down(tx_, py, ty_, tz_)) {
+        } else if (!g_player.in_water && ty_ < py - 2 && bd <= 2.5 && is_column_safe_to_dig_down(tx_, py, ty_, tz_)) {
             double cdx = (tx_ + 0.5) - g_player.x, cdz = (tz_ + 0.5) - g_player.z;
             bool off_center = (std::fabs(cdx) > 0.15 || std::fabs(cdz) > 0.15);
             if (bd > 0.90) {
@@ -4123,14 +4144,335 @@ private:
     std::shared_ptr<AltoTask> work_;
 };
 
+static bool is_food_pts_key_local(const std::string& raw_key) {
+    std::string k = raw_key;
+    if (k.rfind("minecraft:", 0) == 0) k = k.substr(10);
+    for (char& c : k) c = (char)std::tolower((unsigned char)c);
+    return k == "food_pts" || k == "saturation" || k == "food_sat" ||
+           raw_key == (const char*)u8"饱和度" || raw_key == (const char*)u8"饱食度";
+}
+
+static std::string smart_food_dominant_cooked_key() {
+    static const std::pair<const char*, const char*> kMap[7] = {
+        {"beef", "cooked_beef"},
+        {"porkchop", "cooked_porkchop"},
+        {"mutton", "cooked_mutton"},
+        {"chicken", "cooked_chicken"},
+        {"rabbit", "cooked_rabbit"},
+        {"cod", "cooked_cod"},
+        {"salmon", "cooked_salmon"},
+    };
+    int best_val = 0;
+    std::string best_cooked;
+    static const int kGain[7] = {5, 5, 4, 4, 3, 3, 4}; // cooked - raw delta per item
+    std::lock_guard<std::mutex> l(g_client.slotsMtx);
+    std::unordered_map<std::string, int> counts;
+    for (int s = 9; s <= 44 && s < (int)g_client.player_slots.size(); s++) {
+        const SlotItem& it = g_client.player_slots[s];
+        if (it.id <= 0 || it.count <= 0) continue;
+        std::string nm = AltoContext::item_name_of(it.id);
+        if (is_raw_meat_name(nm)) counts[nm] += it.count;
+    }
+    for (int i = 0; i < 7; i++) {
+        auto it = counts.find(kMap[i].first);
+        if (it != counts.end()) {
+            int val = it->second * kGain[i];
+            if (val > best_val) { best_val = val; best_cooked = kMap[i].second; }
+        }
+    }
+    return best_cooked;
+}
+
+static bool smart_food_animal_info(const std::string& en, double& out_prio, double& out_raw_pts, double& out_cooked_pts) {
+    if (en == "cow" || en == "mooshroom") { out_prio = 1.00; out_raw_pts = 6.0; out_cooked_pts = 16.0; return true; }
+    if (en == "pig")                      { out_prio = 0.85; out_raw_pts = 6.0; out_cooked_pts = 16.0; return true; }
+    if (en == "sheep")                    { out_prio = 0.70; out_raw_pts = 3.0; out_cooked_pts = 9.0;  return true; }
+    if (en == "chicken")                  { out_prio = 0.50; out_raw_pts = 2.0; out_cooked_pts = 6.0;  return true; }
+    if (en == "rabbit")                   { out_prio = 0.45; out_raw_pts = 2.1; out_cooked_pts = 3.5;  return true; }
+    return false;
+}
+
+static bool is_edible_drop_name(const std::string& nm) {
+    return is_raw_meat_name(nm) || is_cooked_meat_name(nm) ||
+           nm == "bread" || nm == "apple" || nm == "carrot" || nm == "potato" ||
+           nm == "baked_potato" || nm == "sweet_berries" || nm == "melon_slice" ||
+           nm == "pumpkin_pie" || nm == "dried_kelp" || nm == "hay_block";
+}
+
+class SmartFoodGainTask : public AltoTask {
+public:
+    explicit SmartFoodGainTask(int delta_pts) : delta_pts_(std::max(1, delta_pts)) {}
+
+    bool is_finished(AltoContext&) const override {
+        return started_ && AltoContext::edible_food_points() >= goal_edible_ - 0.01;
+    }
+    bool is_equal(const AltoTask* other) const override {
+        auto* o = dynamic_cast<const SmartFoodGainTask*>(other);
+        return o && o->delta_pts_ == delta_pts_;
+    }
+    std::string debug_name() const override {
+        return std::string("food_pts +") + std::to_string(delta_pts_);
+    }
+
+protected:
+    void on_start(AltoContext&) override {
+        started_ = true;
+        start_edible_ = AltoContext::edible_food_points();
+        goal_edible_ = start_edible_ + (double)delta_pts_;
+        smelt_sub_.reset();
+        hay_sub_.reset();
+        tgt_eid_ = -1;
+        tgt_ticks_ = 0;
+        drop_eid_ = -1;
+        drop_ticks_ = 0;
+        animal_skip_.clear();
+        drop_skip_.clear();
+        fail_seq_ = g_baritone.fail_seq;
+        log_debug("[SMART_FOOD] start delta=" + std::to_string(delta_pts_) +
+                  " start_edible=" + std::to_string(start_edible_) +
+                  " goal_edible=" + std::to_string(goal_edible_));
+    }
+
+    std::shared_ptr<AltoTask> on_tick(AltoContext& ctx) override {
+        if (!started_) on_start(ctx);
+        if (AltoContext::edible_food_points() >= goal_edible_ - 0.01) {
+            smelt_sub_.reset();
+            hay_sub_.reset();
+            return nullptr;
+        }
+        for (auto it = animal_skip_.begin(); it != animal_skip_.end(); ) {
+            if (--(it->second) <= 0) it = animal_skip_.erase(it); else ++it;
+        }
+        for (auto it = drop_skip_.begin(); it != drop_skip_.end(); ) {
+            if (--(it->second) <= 0) it = drop_skip_.erase(it); else ++it;
+        }
+
+        // Continue active furnace smelting subtask cleanly until finished
+        if (smelt_sub_) {
+            if (smelt_sub_->is_finished(ctx)) {
+                smelt_sub_->stop(ctx);
+                smelt_sub_.reset();
+            } else {
+                debug_state_ = u8"烧烤增效中";
+                return smelt_sub_;
+            }
+        }
+        if (hay_sub_) {
+            if (hay_sub_->is_finished(ctx)) {
+                hay_sub_->stop(ctx);
+                hay_sub_.reset();
+            } else {
+                debug_state_ = u8"收集干草块做面包";
+                return hay_sub_;
+            }
+        }
+
+        // Pick up nearby edible meat/food drops first
+        int found_drop = -1;
+        double dx = 0, dy = 0, dz = 0, best_dd = 18.0;
+        {
+            std::lock_guard<std::mutex> l(g_client.entitiesMtx);
+            for (const auto& kv : g_client.entities) {
+                const Entity& e = kv.second;
+                if (!e.is_item || e.item.id <= 0) continue;
+                if (drop_skip_.count(e.id)) continue;
+                std::string nm = AltoContext::item_name_of(e.item.id);
+                if (!is_edible_drop_name(nm)) continue;
+                double d = std::hypot(e.x - g_player.x, e.z - g_player.z);
+                if (std::fabs(e.y - g_player.y) > 4.5) continue;
+                if (d < best_dd) { best_dd = d; found_drop = e.id; dx = e.x; dy = e.y; dz = e.z; }
+            }
+        }
+        if (found_drop >= 0) {
+            if (found_drop != drop_eid_) { drop_eid_ = found_drop; drop_ticks_ = 0; fail_seq_ = g_baritone.fail_seq; }
+            drop_ticks_++;
+            if (g_baritone.fail_seq != fail_seq_ || drop_ticks_ > 120) {
+                cluster_skip_nearby_drops(drop_skip_, found_drop, dx, dy, dz, 800);
+                drop_eid_ = -1; drop_ticks_ = 0;
+            } else {
+                double hd = std::hypot(dx - g_player.x, dz - g_player.z);
+                if (hd <= 3.0 && std::fabs(dy - g_player.y) <= 1.2 &&
+                    is_horizontal_line_walkable(g_player.x, g_player.y, g_player.z, dx, dy, dz)) {
+                    if (ctx.override_controls) *ctx.override_controls = true;
+                    g_baritone.clear_goal();
+                    ctx.restore_baritone_break();
+                    ctx.clear_controls();
+                    ctx.walk_toward(dx, dz, false, true);
+                } else {
+                    ctx.navigate_baritone_to((int)std::floor(dx), (int)std::floor(dy + 0.1), (int)std::floor(dz), true, true);
+                }
+                debug_state_ = u8"拾取掉落食物";
+                return nullptr;
+            }
+        }
+
+        double cur_ed = AltoContext::edible_food_points();
+        double pot_ed = AltoContext::potential_food_points();
+        double rem_pts = std::max(0.0, goal_edible_ - cur_ed);
+        int raw_cnt = AltoContext::count_raw_meat();
+
+        // Scan loaded huntable animals within 64m FIRST so abundant herds choose fast_hunt over smelting
+        int total_animals = 0, near32_animals = 0;
+        double nearby_raw_pts = 0.0;
+        int best_eid = -1;
+        double best_score = -1.0;
+        double bx = 0, by = 0, bz = 0, bd = 999.0;
+        std::string best_name;
+        {
+            std::lock_guard<std::mutex> l(g_client.entitiesMtx);
+            for (const auto& kv : g_client.entities) {
+                const Entity& e = kv.second;
+                if (e.is_item || e.death_time > 0.0f || e.type < 0 || e.type >= (int)g_entity_renderer.entity_type_names.size()) continue;
+                if (animal_skip_.count(e.id)) continue;
+                const std::string& en = g_entity_renderer.entity_type_names[e.type];
+                double prio = 0.0, rp = 0.0, cp = 0.0;
+                if (!smart_food_animal_info(en, prio, rp, cp)) continue;
+                double d = std::hypot(e.x - g_player.x, e.z - g_player.z);
+                if (d > 64.0 || std::fabs(e.y - g_player.y) > 22.0) continue;
+                total_animals++;
+                if (d <= 32.0) near32_animals++;
+                nearby_raw_pts += rp;
+                double sc = prio / (d + 4.0);
+                if (sc > best_score) {
+                    best_score = sc; best_eid = e.id; bx = e.x; by = e.y; bz = e.z; bd = d; best_name = en;
+                }
+            }
+        }
+
+        bool fast_hunt = (total_animals >= 4 && nearby_raw_pts >= rem_pts * 1.10 && rem_pts <= 36.0);
+
+        // Case A: When NOT in fast_hunt mode (animals are scarce / large target), smelt existing raw meat if enough
+        if (!fast_hunt && raw_cnt > 0 && pot_ed >= goal_edible_ - 0.01) {
+            std::string ck = smart_food_dominant_cooked_key();
+            if (const auto* e = altoclef_cat::find(ck)) {
+                int need_tot = ctx.count_item_key(e->name) + ctx.count_item_key(e->smelt_input);
+                smelt_sub_ = altoclef_make_smelt_task(e, std::max(1, need_tot));
+                log_debug("[SMART_FOOD] strategy=smelt_existing cooked=" + ck + " target=" + std::to_string(need_tot));
+                return smelt_sub_;
+            }
+        }
+
+        // Case C early smelt: scarce animals and no animal within 32m, cook what we have now!
+        if (!fast_hunt && raw_cnt > 0 && near32_animals == 0) {
+            std::string ck = smart_food_dominant_cooked_key();
+            if (const auto* e = altoclef_cat::find(ck)) {
+                int need_tot = ctx.count_item_key(e->name) + ctx.count_item_key(e->smelt_input);
+                smelt_sub_ = altoclef_make_smelt_task(e, std::max(1, need_tot));
+                log_debug("[SMART_FOOD] strategy=hunt_and_smelt cooked=" + ck + " target=" + std::to_string(need_tot));
+                return smelt_sub_;
+            }
+        }
+
+        // Hunt best prioritized animal (cows first!)
+        if (best_eid >= 0) {
+            if (best_eid != tgt_eid_) {
+                tgt_eid_ = best_eid;
+                tgt_ticks_ = 0;
+                fail_seq_ = g_baritone.fail_seq;
+                last_hp_seen_ = -1.0f;
+            }
+            tgt_ticks_++;
+            if (g_baritone.fail_seq != fail_seq_ || tgt_ticks_ > 260) {
+                animal_skip_[best_eid] = 360;
+                tgt_eid_ = -1; tgt_ticks_ = 0;
+                g_baritone.clear_goal();
+                return nullptr;
+            }
+            if (g_client.open_container_id.load() > 0) g_client.send_close_container(g_client.open_container_id.load());
+            int cur_done = (int)std::max(0.0, std::round(cur_ed - start_edible_));
+            debug_state_ = (fast_hunt ? std::string(u8"快速打猎 ") : std::string(u8"狩猎+烧烤 ")) +
+                           altoclef_zh_mob_name(best_name) + " (+" + std::to_string(cur_done) + "/+" + std::to_string(delta_pts_) + ")";
+            if (bd <= 3.1 && std::fabs(by - g_player.y) <= 2.4) {
+                if (ctx.override_controls) *ctx.override_controls = true;
+                g_baritone.clear_goal();
+                ctx.restore_baritone_break();
+                ctx.clear_controls();
+                ctx.aim_at(bx, by + 0.6, bz, 1.5f);
+                int wslot = ctx.pull_to_hotbar([](const std::string& n, int) {
+                    return ends_with(n, "_sword") || ends_with(n, "_axe");
+                });
+                if (wslot >= 0 && wslot != g_player.selected_slot) {
+                    g_player.selected_slot = wslot;
+                    g_client.send_held_slot(wslot);
+                }
+                if (bd > 1.8) ctx.walk_toward(bx, bz, false, true);
+                int wiid = 0;
+                {
+                    std::lock_guard<std::mutex> l(g_client.slotsMtx);
+                    wiid = g_client.player_slots[36 + g_player.selected_slot].id;
+                }
+                if (g_attack_cd_elapsed >= get_attack_cooldown_sec(wiid)) {
+                    bool alive = false;
+                    {
+                        std::lock_guard<std::mutex> l(g_client.entitiesMtx);
+                        auto it = g_client.entities.find(best_eid);
+                        alive = (it != g_client.entities.end() && it->second.death_time <= 0.0f);
+                    }
+                    if (!alive) { tgt_eid_ = -1; tgt_ticks_ = 0; return nullptr; }
+                    g_client.send_attack(best_eid);
+                    g_hand_swing = 0.001f;
+                    g_attack_cd_elapsed = 0.0f;
+                }
+            } else {
+                ctx.navigate_baritone_to((int)std::floor(bx), (int)std::floor(by + 0.1), (int)std::floor(bz), true, true);
+            }
+            return nullptr;
+        }
+
+        // Case D: zero animals within 64m -> smelt any meat, or grab nearby hay_block, or wander on surface
+        if (raw_cnt > 0) {
+            std::string ck = smart_food_dominant_cooked_key();
+            if (const auto* e = altoclef_cat::find(ck)) {
+                int need_tot = ctx.count_item_key(e->name) + ctx.count_item_key(e->smelt_input);
+                smelt_sub_ = altoclef_make_smelt_task(e, std::max(1, need_tot));
+                return smelt_sub_;
+            }
+        }
+        int hx = 0, hy = 0, hz = 0;
+        if (ctx.find_nearby_block("hay_block", 28, hx, hy, hz, nullptr, -4, 8)) {
+            hay_sub_ = altoclef_get_item_task("bread", std::max(1, (int)std::ceil(rem_pts / 5.0)));
+            return hay_sub_;
+        }
+        debug_state_ = u8"搜寻牛/猪等动物补充饱和度";
+        return std::make_shared<TimeoutWanderTask>("food_pts");
+    }
+
+    void on_stop(AltoContext& ctx) override {
+        if (smelt_sub_) { smelt_sub_->stop(ctx); smelt_sub_.reset(); }
+        if (hay_sub_) { hay_sub_->stop(ctx); hay_sub_.reset(); }
+        ctx.restore_baritone_break();
+    }
+
+private:
+    int delta_pts_;
+    bool started_ = false;
+    double start_edible_ = 0.0;
+    double goal_edible_ = 0.0;
+    int tgt_eid_ = -1;
+    int tgt_ticks_ = 0;
+    int drop_eid_ = -1;
+    int drop_ticks_ = 0;
+    float last_hp_seen_ = -1.0f;
+    int fail_seq_ = 0;
+    std::unordered_map<int, int> animal_skip_;
+    std::unordered_map<int, int> drop_skip_;
+    std::shared_ptr<AltoTask> smelt_sub_;
+    std::shared_ptr<AltoTask> hay_sub_;
+};
+
 class ResourceListTask : public AltoTask {
 public:
-    explicit ResourceListTask(std::vector<std::pair<std::string, int>> targets) : targets_(std::move(targets)) {}
+    explicit ResourceListTask(std::vector<std::pair<std::string, int>> targets)
+        : targets_(std::move(targets)), done_flags_(targets_.size(), false) {}
 
     bool is_finished(AltoContext& ctx) const override {
         if (cur_ && !cur_->is_finished(ctx)) return false;
-        for (const auto& kv : targets_) {
-            if (ctx.count_item_key(kv.first) < kv.second) return false;
+        for (size_t i = 0; i < targets_.size(); i++) {
+            if (is_food_pts_key_local(targets_[i].first)) {
+                if (!done_flags_[i]) return false;
+            } else {
+                if (ctx.count_item_key(targets_[i].first) < targets_[i].second) return false;
+            }
         }
         return true;
     }
@@ -4140,15 +4482,30 @@ public:
     }
     std::string debug_name() const override {
         if (targets_.empty()) return "ResourceList";
-        return targets_[0].first + " x" + std::to_string(targets_[0].second);
+        return targets_[idx_ < targets_.size() ? idx_ : 0].first + " x" + std::to_string(targets_[idx_ < targets_.size() ? idx_ : 0].second);
     }
 
 protected:
-    void on_start(AltoContext&) override { idx_ = 0; cur_.reset(); }
+    void on_start(AltoContext&) override {
+        idx_ = 0;
+        cur_.reset();
+        done_flags_.assign(targets_.size(), false);
+    }
     std::shared_ptr<AltoTask> on_tick(AltoContext& ctx) override {
-        if (cur_ && !cur_->is_finished(ctx)) return cur_;
+        if (cur_) {
+            if (!cur_->is_finished(ctx)) return cur_;
+            if (idx_ < done_flags_.size()) done_flags_[idx_] = true;
+            cur_.reset();
+        }
         for (size_t i = 0; i < targets_.size(); i++) {
-            if (ctx.count_item_key(targets_[i].first) < targets_[i].second) {
+            if (is_food_pts_key_local(targets_[i].first)) {
+                if (!done_flags_[i]) {
+                    idx_ = i;
+                    cur_ = altoclef_get_item_task(targets_[i].first, targets_[i].second);
+                    debug_state_ = std::string(u8"饱和度 +") + std::to_string(targets_[i].second);
+                    return cur_;
+                }
+            } else if (ctx.count_item_key(targets_[i].first) < targets_[i].second) {
                 idx_ = i;
                 cur_ = altoclef_get_item_task(targets_[i].first, targets_[i].second);
                 debug_state_ = targets_[i].first + " x" + std::to_string(targets_[i].second);
@@ -4162,6 +4519,7 @@ protected:
 
 private:
     std::vector<std::pair<std::string, int>> targets_;
+    std::vector<bool> done_flags_;
     size_t idx_ = 0;
     std::shared_ptr<AltoTask> cur_;
 };
@@ -4227,9 +4585,45 @@ bool altoclef_needs_nether_recursively(const std::string& raw_key, int depth) {
     return false;
 }
 
+bool altoclef_is_food_pts_key(const std::string& raw_key) {
+    return is_food_pts_key_local(raw_key);
+}
+
+std::string altoclef_food_strategy_label(int rem_pts, int& out_animals, int& out_cows, bool& out_fast_hunt) {
+    out_animals = 0;
+    out_cows = 0;
+    out_fast_hunt = false;
+    double raw_pts = 0.0;
+    {
+        std::lock_guard<std::mutex> l(g_client.entitiesMtx);
+        for (const auto& kv : g_client.entities) {
+            const Entity& e = kv.second;
+            if (e.is_item || e.death_time > 0.0f || e.type < 0 || e.type >= (int)g_entity_renderer.entity_type_names.size()) continue;
+            const std::string& en = g_entity_renderer.entity_type_names[e.type];
+            double prio = 0.0, rp = 0.0, cp = 0.0;
+            if (!smart_food_animal_info(en, prio, rp, cp)) continue;
+            double d = std::hypot(e.x - g_player.x, e.z - g_player.z);
+            if (d > 64.0 || std::fabs(e.y - g_player.y) > 22.0) continue;
+            out_animals++;
+            if (en == "cow" || en == "mooshroom") out_cows++;
+            raw_pts += rp;
+        }
+    }
+    if (out_animals >= 4 && raw_pts >= (double)rem_pts * 1.10 && rem_pts <= 36) {
+        out_fast_hunt = true;
+        return std::string((const char*)u8"快速打猎 (动物") + std::to_string(out_animals) + (const char*)u8"只，优先牛)";
+    }
+    if (out_animals >= 1) {
+        out_fast_hunt = false;
+        return std::string((const char*)u8"狩猎+烧烤增效 (动物较少:") + std::to_string(out_animals) + (const char*)u8"只)";
+    }
+    return (const char*)u8"搜寻动物/干草块补充";
+}
+
 std::shared_ptr<AltoTask> altoclef_get_item_task(const std::string& raw_key, int count) {
     std::string key = raw_key;
     if (key.rfind("minecraft:", 0) == 0) key = key.substr(10);
+    if (is_food_pts_key_local(key)) return std::make_shared<SmartFoodGainTask>(count);
     if (key == "water_bucket") return std::make_shared<CollectWaterBucketTask>(count);
     if (key == "obsidian") return std::make_shared<CollectObsidianTask>(count);
     if (const auto* entry = altoclef_cat::find(key)) {
@@ -4260,6 +4654,7 @@ std::string altoclef_zh_item_name(const std::string& raw_key) {
     if (key == "wool") return u8"羊毛";
     if (key == "bed") return u8"床";
     if (key == "food") return u8"食物";
+    if (is_food_pts_key_local(key)) return u8"饱和度选项";
     if (key == "fuel") return u8"燃料";
     if (key == "coal_or_charcoal") return u8"煤炭/木炭";
     if (key == "stone_or_cobblestone") return u8"圆石/石头";
@@ -4306,7 +4701,7 @@ int altoclef_item_id_for_key(const std::string& raw_key) {
     else if (key == "planks") key = "oak_planks";
     else if (key == "wool") key = "white_wool";
     else if (key == "bed") key = "white_bed";
-    else if (key == "food") key = "cooked_beef";
+    else if (key == "food" || is_food_pts_key_local(key)) key = "cooked_beef";
     else if (key == "fuel" || key == "coal_or_charcoal") key = "coal";
     else if (key == "stone_or_cobblestone") key = "cobblestone";
 
@@ -4392,6 +4787,20 @@ static BuildTreeNodeTmp build_tree_node_rec(const std::string& raw_key, int coun
     res.key = key;
     res.data.depth = depth;
     res.data.item_id = altoclef_item_id_for_key(key);
+
+    if (is_food_pts_key_local(key)) {
+        int animals = 0, cows = 0;
+        bool fast_h = false;
+        std::string strat = altoclef_food_strategy_label(count, animals, cows, fast_h);
+        res.data.title_zh = std::string((const char*)u8"饱和度选项 (+") + std::to_string(count) + ")";
+        res.data.action_zh = strat;
+        int cur_ed = (int)std::round(AltoContext::edible_food_points());
+        res.data.progress_zh = std::string((const char*)u8"当前食物 ") + std::to_string(cur_ed);
+        res.data.progress = 0.0f;
+        res.data.status = TaskNodeStatus::ACTIVE;
+        res.data.eta_sec = fast_h ? (float)std::max(10, count * 2) : (float)std::max(25, count * 4);
+        return res;
+    }
 
     int have = ctx.count_item_key(key);
     int clamped_have = std::min(have, count);

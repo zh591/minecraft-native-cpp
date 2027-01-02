@@ -361,11 +361,17 @@ static int run_app(const std::string& cmdline_str
     mc_plat::net_init();
 
 #ifdef _WIN32
+    HICON hAppIconBig = (HICON)LoadImageW(hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                          GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
+    HICON hAppIconSmall = (HICON)LoadImageW(hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                            GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.style = CS_OWNDC | CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInstance;
+    wc.hIcon = hAppIconBig;
+    wc.hIconSm = hAppIconSmall;
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
     wc.lpszClassName = L"Minecraft26Native";
     log_debug("[MAIN] step 1: RegisterClass");
@@ -413,6 +419,8 @@ static int run_app(const std::string& cmdline_str
             NULL, NULL, hInstance, NULL
         );
         apply_dwm_window_chrome(g_hwnd, !g_fullscreen && !IsZoomed(g_hwnd));
+        if (hAppIconBig) SendMessageW(g_hwnd, WM_SETICON, ICON_BIG, (LPARAM)hAppIconBig);
+        if (hAppIconSmall) SendMessageW(g_hwnd, WM_SETICON, ICON_SMALL, (LPARAM)hAppIconSmall);
         // Paint and show window immediately on Windows instead of hiding it until after GL/asset init
         ShowWindow(g_hwnd, SW_SHOW);
         HDC init_dc = GetDC(g_hwnd);
@@ -740,6 +748,15 @@ static int run_app(const std::string& cmdline_str
 
         render_world_3d(gs, proj, view, ex, ey, ez, cam_yaw, cam_pitch, eff_fov, aspect,
                         underwater, cur_day_time, eff_bright, dn, render_world, dt, hit);
+        if (render_world && g_embedded_srv.is_running() && g_client.sync.has_spawned && !g_world_loading.active) {
+            if (!g_sp_icon_captured_once && g_spawned_elapsed >= 2.5f) {
+                g_sp_capture_icon_now = true;
+            }
+            if (g_sp_capture_icon_now) {
+                capture_world_thumbnail_64x64();
+                g_sp_capture_icon_now = false;
+            }
+        }
         auto pf_ui_t0 = std::chrono::high_resolution_clock::now();
         if (!g_world_loading.active) {
             render_2d_hud(gs, ex, ey, ez, render_world, underwater, hit, dt);
@@ -811,6 +828,7 @@ static int run_app(const std::string& cmdline_str
     g_skin_mgr.shutdown();
     g_client.disconnect();
     g_world_loading.join_boot_thread();
+    g_world_loading.join_stop_thread();
     g_embedded_srv.stop_world();
 #ifdef _WIN32
     wglMakeCurrent(NULL, NULL);

@@ -184,21 +184,30 @@ bool place_recipe_into_container(int recipe_idx, bool shift_max) {
     return placed_any;
 }
 
+void submit_meteor_picker_queue() {
+    if (g_meteor_picker.queue.empty()) return;
+    g_meteor.picked_item_label = g_meteor_picker.build_summary_zh_from_queue();
+    g_meteor.cmd_text = g_meteor_picker.build_get_command_from_queue();
+    g_meteor_picker.queue.clear();
+    g_meteor_picker.close_all();
+    set_ime_enabled(false);
+    if (!g_meteor.cmd_text.empty() && g_meteor.on_run_command) {
+        g_meteor.on_run_command(g_meteor.cmd_text);
+    }
+}
+
 void submit_meteor_picker_confirm() {
     int qty = g_meteor_picker.confirm_qty;
     if (!g_meteor_picker.confirm_qty_str.empty()) {
         try { qty = std::stoi(g_meteor_picker.confirm_qty_str); } catch (...) {}
     }
     qty = std::clamp(qty, 1, 9999);
-    std::string key = g_meteor_picker.confirm_item_key;
-    std::string zh = g_meteor_picker.confirm_item_zh;
-    g_meteor.picked_item_label = zh + " x" + std::to_string(qty);
-    g_meteor.cmd_text = (qty > 1) ? ("get " + key + " " + std::to_string(qty)) : ("get " + key);
-    g_meteor_picker.close_all();
-    set_ime_enabled(false);
-    if (!key.empty() && g_meteor.on_run_command) {
-        g_meteor.on_run_command(g_meteor.cmd_text);
-    }
+    g_meteor_picker.add_or_update_queue(g_meteor_picker.confirm_item_id,
+                                        g_meteor_picker.confirm_item_key,
+                                        g_meteor_picker.confirm_item_zh,
+                                        qty,
+                                        g_meteor_picker.confirm_is_food_sat);
+    submit_meteor_picker_queue();
 }
 
 bool handle_overlay_close_click(int mx, int my) {
@@ -316,6 +325,21 @@ void handle_meteor_lbutton_down(int mx, int my) {
                             set_ime_enabled(false);
                             return;
                         }
+                        if (g_meteor_picker.add_queue_rect.hit(fmx, fmy)) {
+                            int qty = g_meteor_picker.confirm_qty;
+                            if (!g_meteor_picker.confirm_qty_str.empty()) {
+                                try { qty = std::stoi(g_meteor_picker.confirm_qty_str); } catch (...) {}
+                            }
+                            g_meteor_picker.add_or_update_queue(g_meteor_picker.confirm_item_id,
+                                                                g_meteor_picker.confirm_item_key,
+                                                                g_meteor_picker.confirm_item_zh,
+                                                                std::clamp(qty, 1, 9999),
+                                                                g_meteor_picker.confirm_is_food_sat);
+                            g_meteor_picker.confirm_open = false;
+                            g_meteor_picker.qty_focused = false;
+                            set_ime_enabled(false);
+                            return;
+                        }
                         if (g_meteor_picker.ok_rect.hit(fmx, fmy)) {
                             submit_meteor_picker_confirm();
                             return;
@@ -326,7 +350,9 @@ void handle_meteor_lbutton_down(int mx, int my) {
                             set_ime_enabled(false);
                             return;
                         }
-                        static const int kAdjDelta[4] = { -16, -1, 1, 16 };
+                        static const int kItemAdjDelta[4] = { -16, -1, 1, 16 };
+                        static const int kFoodAdjDelta[4] = { -20, -5, 5, 20 };
+                        const int* kAdjDelta = g_meteor_picker.confirm_is_food_sat ? kFoodAdjDelta : kItemAdjDelta;
                         for (int ai = 0; ai < 4; ai++) {
                             if (g_meteor_picker.adj_rects[ai].hit(fmx, fmy)) {
                                 g_meteor_picker.qty_focused = false;
@@ -335,7 +361,9 @@ void handle_meteor_lbutton_down(int mx, int my) {
                                 return;
                             }
                         }
-                        static const int kPreQty[5] = { 1, 8, 16, 32, 64 };
+                        static const int kItemPreQty[5] = { 1, 8, 16, 32, 64 };
+                        static const int kFoodPreQty[5] = { 10, 20, 40, 80, 120 };
+                        const int* kPreQty = g_meteor_picker.confirm_is_food_sat ? kFoodPreQty : kItemPreQty;
                         for (int pi = 0; pi < 5; pi++) {
                             if (g_meteor_picker.preset_rects[pi].hit(fmx, fmy)) {
                                 g_meteor_picker.qty_focused = false;
@@ -348,6 +376,25 @@ void handle_meteor_lbutton_down(int mx, int my) {
                         g_meteor_picker.qty_focused = hit_qb;
                         set_ime_enabled(hit_qb);
                         return;
+                    }
+                    // Queue chip removal clicks
+                    for (int qi = 0; qi < g_meteor_picker.queue_chip_count; qi++) {
+                        if (g_meteor_picker.queue_chip_rects[qi].hit(fmx, fmy)) {
+                            if (qi < (int)g_meteor_picker.queue.size()) {
+                                g_meteor_picker.queue.erase(g_meteor_picker.queue.begin() + qi);
+                            }
+                            return;
+                        }
+                    }
+                    if (!g_meteor_picker.queue.empty()) {
+                        if (g_meteor_picker.queue_clear_rect.hit(fmx, fmy)) {
+                            g_meteor_picker.queue.clear();
+                            return;
+                        }
+                        if (g_meteor_picker.queue_run_rect.hit(fmx, fmy)) {
+                            submit_meteor_picker_queue();
+                            return;
+                        }
                     }
                     // Item picker grid interactions
                     for (int t = 0; t < 10; t++) {
@@ -372,19 +419,23 @@ void handle_meteor_lbutton_down(int mx, int my) {
                     for (int i = 0; i < g_meteor_picker.cr.grid_count; i++) {
                         if (g_meteor_picker.cr.grid_rects[i].hit(fmx, fmy)) {
                             int iid = g_meteor_picker.cr.grid_item_ids[i];
-                            if (iid > 0 && iid < (int)g_item_names.size()) {
+                            if (iid == MeteorItemPickerState::SPECIAL_FOOD_SAT_ID) {
+                                set_ime_enabled(false);
+                                g_meteor_picker.open_confirm(iid, "food_pts", (const char*)u8"饱和度选项", true);
+                            } else if (iid > 0 && iid < (int)g_item_names.size()) {
                                 const std::string& raw = g_item_names[iid];
                                 std::string zh = translate_key("item.minecraft." + raw, {}, "");
                                 if (zh.empty() || zh == "item.minecraft." + raw) {
                                     zh = translate_key("block.minecraft." + raw, {}, raw);
                                 }
                                 set_ime_enabled(false);
-                                g_meteor_picker.open_confirm(iid, raw, zh);
+                                g_meteor_picker.open_confirm(iid, raw, zh, false);
                             }
                             return;
                         }
                     }
-                    if (!g_meteor_picker.cr.panel_rect.hit(fmx, fmy)) {
+                    if (!g_meteor_picker.cr.panel_rect.hit(fmx, fmy) &&
+                        !g_meteor_picker.queue_bar_rect.hit(fmx, fmy)) {
                         g_meteor_picker.close_all();
                         set_ime_enabled(false);
                     }
@@ -697,11 +748,6 @@ void handle_menu_lbutton_down(int mx, int my) {
                         disconnect_to_title_screen();
                         return;
                     }
-                    if (rect_hit((float)mx, (float)my, P.quit)) {
-                        g_allow_app_exit = true;
-                        mc_plat::request_quit();
-                        return;
-                    }
                     return;
                 }
 
@@ -798,6 +844,22 @@ void handle_menu_lbutton_down(int mx, int my) {
 
                 if (g_menu_page == MenuPage::SINGLEPLAYER) {
                     int total = (int)g_sp_worlds.size();
+                    if (g_sp_delete_modal_open && g_sp_selected >= 0 && g_sp_selected < total) {
+                        MenuRect del_b, can_b;
+                        float mgs = 1.0f;
+                        get_sp_delete_modal_rects(del_b, can_b, mgs);
+                        if (rect_hit((float)mx, (float)my, del_b)) {
+                            std::string del_name = g_sp_worlds[g_sp_selected].name;
+                            g_embedded_srv.delete_world(del_name);
+                            g_sp_worlds = g_embedded_srv.scan_worlds(exe_dir());
+                            refresh_sp_world_icons();
+                            g_sp_selected = std::max(0, std::min(g_sp_selected, (int)g_sp_worlds.size() - 1));
+                            g_sp_delete_modal_open = false;
+                        } else if (rect_hit((float)mx, (float)my, can_b)) {
+                            g_sp_delete_modal_open = false;
+                        }
+                        return;
+                    }
                     int max_vis = std::max(1, (int)(L.list_h / get_server_row_stride(L)));
                     g_sp_scroll = std::max(0, std::min(g_sp_scroll, std::max(0, total - max_vis)));
                     for (int vis = 0; vis < max_vis && (g_sp_scroll + vis) < total; vis++) {
@@ -805,48 +867,38 @@ void handle_menu_lbutton_down(int mx, int my) {
                         MenuRect rr = server_row_rect(L, vis);
                         if (rr.y + rr.h > L.list_y + L.list_h) break;
                         if (rect_hit((float)mx, (float)my, rr)) {
+                            float icon_sz = std::floor(rr.h - 10.0f * L.s);
+                            MenuRect icon_r = { rr.x + 8.0f * L.s, rr.y + 5.0f * L.s, icon_sz, icon_sz };
                             uint64_t now_ms = mc_plat::ticks_ms();
-                            if (g_last_sp_click_idx == idx && (now_ms - g_last_sp_click_ms) <= 450) {
+                            if (rect_hit((float)mx, (float)my, icon_r) ||
+                                (g_last_sp_click_idx == idx && (now_ms - g_last_sp_click_ms) <= 450)) {
                                 g_sp_selected = idx;
                                 join_selected_world();
                                 return;
                             }
                             g_sp_selected = idx;
-                            g_sp_delete_confirm_idx = -1;
                             g_last_sp_click_idx = idx;
                             g_last_sp_click_ms = now_ms;
                             return;
                         }
                     }
-                    MenuRect sr[5];
-                    get_sp_footer_rects(L, sr);
+                    MenuRect sr1[2], sr2[3];
+                    get_sp_footer_rects(L, sr1, sr2);
                     bool has_sel = (g_sp_selected >= 0 && g_sp_selected < total);
-                    if (rect_hit((float)mx, (float)my, sr[0]) && has_sel) { g_sp_delete_confirm_idx = -1; join_selected_world(); return; }
-                    if (rect_hit((float)mx, (float)my, sr[1])) { g_sp_delete_confirm_idx = -1; open_create_world_page(); return; }
-                    if (rect_hit((float)mx, (float)my, sr[2]) && has_sel) {
-                        if (g_sp_delete_confirm_idx == g_sp_selected) {
-                            std::string del_name = g_sp_worlds[g_sp_selected].name;
-                            g_embedded_srv.delete_world(del_name);
-                            g_sp_worlds = g_embedded_srv.scan_worlds(exe_dir());
-                            g_sp_selected = std::max(0, std::min(g_sp_selected, (int)g_sp_worlds.size() - 1));
-                            g_sp_delete_confirm_idx = -1;
-                        } else {
-                            g_sp_delete_confirm_idx = g_sp_selected;
-                        }
-                        return;
-                    }
-                    if (rect_hit((float)mx, (float)my, sr[3])) {
-                        g_sp_delete_confirm_idx = -1;
+                    if (rect_hit((float)mx, (float)my, sr1[0]) && has_sel) { join_selected_world(); return; }
+                    if (rect_hit((float)mx, (float)my, sr1[1])) { open_create_world_page(); return; }
+                    if (rect_hit((float)mx, (float)my, sr2[0]) && has_sel) { g_sp_delete_modal_open = true; return; }
+                    if (rect_hit((float)mx, (float)my, sr2[1])) {
                         g_sp_worlds = g_embedded_srv.scan_worlds(exe_dir());
+                        refresh_sp_world_icons();
                         return;
                     }
-                    if (rect_hit((float)mx, (float)my, sr[4])) {
-                        g_sp_delete_confirm_idx = -1;
+                    if (rect_hit((float)mx, (float)my, sr2[2])) {
+                        g_sp_delete_modal_open = false;
                         g_menu_page = g_sp_return_page;
                         g_focused_field = 0;
                         return;
                     }
-                    g_sp_delete_confirm_idx = -1;
                     return;
                 }
 

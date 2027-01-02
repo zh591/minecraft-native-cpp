@@ -260,7 +260,7 @@ inline MenuLayout get_menu_layout() {
     L.tab_h = std::floor(40.0f * L.s);
 
     L.hdr_h = std::floor(58.0f * L.s);
-    L.ftr_h = (g_menu_page == MenuPage::SERVER_LIST) ? std::floor(110.0f * L.s) : std::floor(68.0f * L.s);
+    L.ftr_h = (g_menu_page == MenuPage::SERVER_LIST || g_menu_page == MenuPage::SINGLEPLAYER) ? std::floor(110.0f * L.s) : std::floor(68.0f * L.s);
     L.ftr_y = (float)g_win_h - L.ftr_h;
 
     // Clean Vanilla subpage geometry (no crowded top tabs)
@@ -393,7 +393,12 @@ inline SingleplayerWorldOptions g_sp_new_opts;
 inline int g_sp_create_tab = 0; // 0=Game, 1=World, 2=GameRules
 inline uint64_t g_sp_seed_copied_until_ms = 0;
 inline int g_sp_delete_confirm_idx = -1;
+inline bool g_sp_delete_modal_open = false;
 inline std::string g_sp_status_msg;
+inline std::vector<uint8_t> g_sp_pending_icon_rgba;
+inline bool g_sp_capture_icon_now = false;
+inline bool g_sp_icon_captured_once = false;
+inline std::unordered_map<std::string, GLuint> g_sp_world_icon_tex;
 inline bool g_test_singleplayer_flag = false;
 inline bool g_test_create_world_flag = false;
 inline bool g_test_superflat_flag = false;
@@ -402,6 +407,7 @@ inline bool g_test_loading_flag = false;
 struct WorldLoadingState {
     bool active = false;
     bool is_singleplayer = false;
+    bool is_saving = false;
     bool connect_started = false;
     std::string title_zh;
     std::string detail_zh;
@@ -410,21 +416,28 @@ struct WorldLoadingState {
     float smooth_pct = 0.0f;
 
     std::atomic<int> sp_boot_state{0}; // 0=idle, 1=booting, 2=ready, 3=error
+    std::atomic<int> sp_stop_state{0}; // 0=idle, 1=saving, 2=done
     std::atomic<int> sp_ready_port{0};
     std::mutex sp_mtx;
     std::string sp_boot_err;
     std::string sp_user;
     std::thread sp_boot_thread;
+    std::thread sp_stop_thread;
 
     float cancel_x = 0, cancel_y = 0, cancel_w = 0, cancel_h = 0;
 
     void join_boot_thread() {
         if (sp_boot_thread.joinable()) sp_boot_thread.join();
     }
+    void join_stop_thread() {
+        if (sp_stop_thread.joinable()) sp_stop_thread.join();
+    }
     void begin_singleplayer(const std::string& wname, const std::string& user) {
         join_boot_thread();
+        join_stop_thread();
         active = true;
         is_singleplayer = true;
+        is_saving = false;
         connect_started = false;
         title_zh = u8"正在生成世界地形...";
         detail_zh = wname;
@@ -438,11 +451,29 @@ struct WorldLoadingState {
             sp_user = user;
         }
         sp_boot_state.store(1);
+        sp_stop_state.store(0);
+    }
+    void begin_saving_world(const std::string& wname) {
+        join_boot_thread();
+        join_stop_thread();
+        active = true;
+        is_singleplayer = true;
+        is_saving = true;
+        connect_started = false;
+        title_zh = u8"正在保存世界...";
+        detail_zh = wname;
+        start_t = NetClient::monotonic_now_sec();
+        spawned_t = -1.0;
+        smooth_pct = 12.0f;
+        sp_boot_state.store(0);
+        sp_stop_state.store(1);
     }
     void begin_multiplayer(const std::string& addr) {
         join_boot_thread();
+        join_stop_thread();
         active = true;
         is_singleplayer = false;
+        is_saving = false;
         connect_started = true;
         title_zh = u8"正在连接服务器...";
         detail_zh = addr;
@@ -450,14 +481,18 @@ struct WorldLoadingState {
         spawned_t = -1.0;
         smooth_pct = 0.0f;
         sp_boot_state.store(0);
+        sp_stop_state.store(0);
     }
     void finish() {
         join_boot_thread();
+        join_stop_thread();
         active = false;
+        is_saving = false;
         connect_started = false;
         spawned_t = -1.0;
         smooth_pct = 0.0f;
         sp_boot_state.store(0);
+        sp_stop_state.store(0);
     }
 };
 inline WorldLoadingState g_world_loading;
@@ -949,9 +984,20 @@ inline std::vector<std::string> chat_candidates(const std::string& input, bool a
 }
 
 struct MeteorItemPickerState {
+    static constexpr int SPECIAL_FOOD_SAT_ID = -1001;
+    struct PickedEntry {
+        int item_id = 0;
+        std::string key;
+        std::string zh;
+        int qty = 1;
+        bool is_food_sat = false;
+    };
+
     bool open = false;
     CreativeInventoryState cr;
+    std::vector<PickedEntry> queue;
     bool confirm_open = false;
+    bool confirm_is_food_sat = false;
     int confirm_item_id = 0;
     std::string confirm_item_key;
     std::string confirm_item_zh;
@@ -961,10 +1007,16 @@ struct MeteorItemPickerState {
     CrRect close_btn_rect;
     CrRect confirm_rect;
     CrRect qty_box_rect;
-    CrRect adj_rects[4];    // -16, -1, +1, +16
-    CrRect preset_rects[5]; // x1, x8, x16, x32, x64
+    CrRect adj_rects[4];    // -16/-20, -1/-5, +1/+5, +16/+20
+    CrRect preset_rects[5]; // x1..x64 or +10..+120
+    CrRect add_queue_rect;
     CrRect ok_rect;
     CrRect cancel_rect;
+    CrRect queue_bar_rect;
+    CrRect queue_run_rect;
+    CrRect queue_clear_rect;
+    CrRect queue_chip_rects[8];
+    int queue_chip_count = 0;
 
     static int default_qty_for_item(const std::string& key) {
         auto has = [&](const char* sub) { return key.find(sub) != std::string::npos; };
@@ -983,12 +1035,58 @@ struct MeteorItemPickerState {
         return 16;
     }
 
-    void open_confirm(int item_id, const std::string& key, const std::string& zh) {
+    int find_in_queue(const std::string& key) const {
+        for (size_t i = 0; i < queue.size(); i++) {
+            if (queue[i].key == key) return (int)i;
+        }
+        return -1;
+    }
+
+    void add_or_update_queue(int item_id, const std::string& key, const std::string& zh, int qty, bool is_food_sat) {
+        if (key.empty()) return;
+        qty = std::clamp(qty, 1, 9999);
+        int idx = find_in_queue(key);
+        if (idx >= 0) {
+            queue[idx].qty = qty;
+            queue[idx].zh = zh;
+            queue[idx].item_id = item_id;
+            queue[idx].is_food_sat = is_food_sat;
+        } else if (queue.size() < 16) {
+            queue.push_back({item_id, key, zh, qty, is_food_sat});
+        }
+    }
+
+    std::string build_get_command_from_queue() const {
+        if (queue.empty()) return "";
+        std::string cmd = "get ";
+        for (size_t i = 0; i < queue.size(); i++) {
+            if (i > 0) cmd += ", ";
+            cmd += queue[i].key + " " + std::to_string(std::max(1, queue[i].qty));
+        }
+        return cmd;
+    }
+
+    std::string build_summary_zh_from_queue() const {
+        std::string s;
+        for (size_t i = 0; i < queue.size(); i++) {
+            if (i > 0) s += (const char*)u8"、";
+            if (queue[i].is_food_sat) {
+                s += std::string((const char*)u8"饱和度 +") + std::to_string(queue[i].qty);
+            } else {
+                s += queue[i].zh + " x" + std::to_string(queue[i].qty);
+            }
+        }
+        return s;
+    }
+
+    void open_confirm(int item_id, const std::string& key, const std::string& zh, bool is_food_sat = false) {
         confirm_open = true;
+        confirm_is_food_sat = is_food_sat;
         confirm_item_id = item_id;
         confirm_item_key = key;
         confirm_item_zh = zh;
-        confirm_qty = default_qty_for_item(key);
+        int ex = find_in_queue(key);
+        confirm_qty = (ex >= 0) ? queue[ex].qty : (is_food_sat ? 20 : default_qty_for_item(key));
         confirm_qty_str = std::to_string(confirm_qty);
         qty_focused = false;
         cr.dragging_scroll = false;
@@ -1004,17 +1102,28 @@ struct MeteorItemPickerState {
         qty_box_rect = {};
         for (int i = 0; i < 4; i++) adj_rects[i] = {};
         for (int i = 0; i < 5; i++) preset_rects[i] = {};
+        add_queue_rect = {};
         ok_rect = {};
         cancel_rect = {};
+    }
+
+    void clear_queue_hitboxes() {
+        queue_bar_rect = {};
+        queue_run_rect = {};
+        queue_clear_rect = {};
+        for (int i = 0; i < 8; i++) queue_chip_rects[i] = {};
+        queue_chip_count = 0;
     }
 
     void close_all() {
         open = false;
         confirm_open = false;
+        confirm_is_food_sat = false;
         qty_focused = false;
         cr.dragging_scroll = false;
         close_btn_rect = {};
         clear_confirm_hitboxes();
+        clear_queue_hitboxes();
     }
 };
 inline MeteorItemPickerState g_meteor_picker;

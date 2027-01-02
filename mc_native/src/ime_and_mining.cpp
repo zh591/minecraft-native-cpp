@@ -1,6 +1,7 @@
 #include "app_state.hpp"
 #include "items_and_combat.hpp"
 #include "ime_and_mining.hpp"
+#include <zlib.h>
 #include "automation_bridge.hpp"
 #include "menu_ui.hpp"
 #include "input_wndproc.hpp"
@@ -620,6 +621,101 @@ void save_screenshot_bmp(const char* filename) {
         fwrite(bgra, 1, 4, f);
     }
     fclose(f);
+}
+
+static void png_write_chunk(std::vector<uint8_t>& out, const char tag[4], const uint8_t* data, uint32_t len) {
+    uint8_t be[4] = {
+        (uint8_t)((len >> 24) & 0xFF), (uint8_t)((len >> 16) & 0xFF),
+        (uint8_t)((len >> 8) & 0xFF),  (uint8_t)(len & 0xFF)
+    };
+    out.insert(out.end(), be, be + 4);
+    out.insert(out.end(), (const uint8_t*)tag, (const uint8_t*)tag + 4);
+    if (len > 0 && data) out.insert(out.end(), data, data + len);
+    uLong c = crc32(0L, Z_NULL, 0);
+    c = crc32(c, (const Bytef*)tag, 4);
+    if (len > 0 && data) c = crc32(c, (const Bytef*)data, len);
+    uint8_t cbe[4] = {
+        (uint8_t)((c >> 24) & 0xFF), (uint8_t)((c >> 16) & 0xFF),
+        (uint8_t)((c >> 8) & 0xFF),  (uint8_t)(c & 0xFF)
+    };
+    out.insert(out.end(), cbe, cbe + 4);
+}
+
+bool save_rgba_to_png_file(const std::filesystem::path& out_path, int w, int h, const uint8_t* rgba) {
+    if (w <= 0 || h <= 0 || !rgba) return false;
+    size_t row_bytes = (size_t)w * 4;
+    std::vector<uint8_t> raw((size_t)h * (row_bytes + 1));
+    for (int y = 0; y < h; y++) {
+        uint8_t* dst = raw.data() + (size_t)y * (row_bytes + 1);
+        dst[0] = 0; // filter None
+        std::memcpy(dst + 1, rgba + (size_t)y * row_bytes, row_bytes);
+    }
+    uLongf comp_cap = compressBound((uLong)raw.size());
+    std::vector<uint8_t> comp(comp_cap);
+    if (compress2(comp.data(), &comp_cap, raw.data(), (uLong)raw.size(), Z_DEFAULT_COMPRESSION) != Z_OK) {
+        return false;
+    }
+    std::vector<uint8_t> png;
+    png.reserve(64 + comp_cap);
+    static const uint8_t kSig[8] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+    png.insert(png.end(), kSig, kSig + 8);
+    uint8_t ihdr[13] = {
+        (uint8_t)((w >> 24) & 0xFF), (uint8_t)((w >> 16) & 0xFF), (uint8_t)((w >> 8) & 0xFF), (uint8_t)(w & 0xFF),
+        (uint8_t)((h >> 24) & 0xFF), (uint8_t)((h >> 16) & 0xFF), (uint8_t)((h >> 8) & 0xFF), (uint8_t)(h & 0xFF),
+        8, 6, 0, 0, 0
+    };
+    png_write_chunk(png, "IHDR", ihdr, 13);
+    png_write_chunk(png, "IDAT", comp.data(), (uint32_t)comp_cap);
+    png_write_chunk(png, "IEND", nullptr, 0);
+    std::ofstream ofs(out_path, std::ios::binary | std::ios::trunc);
+    if (!ofs) return false;
+    ofs.write((const char*)png.data(), (std::streamsize)png.size());
+    return ofs.good();
+}
+
+void capture_world_thumbnail_64x64() {
+    if (g_win_w <= 0 || g_win_h <= 0) return;
+    if (g_headless_mode && g_headless_fbo && glBindFramebuffer) {
+        glBindFramebuffer(GL_FRAMEBUFFER, g_headless_fbo);
+        glFinish();
+    }
+    int side = std::min(g_win_w, g_win_h);
+    int x0 = (g_win_w - side) / 2;
+    int y0 = (g_win_h - side) / 2;
+    std::vector<uint8_t> sq((size_t)side * (size_t)side * 4);
+    glReadPixels(x0, y0, side, side, GL_RGBA, GL_UNSIGNED_BYTE, sq.data());
+    constexpr int OUT_S = 64;
+    g_sp_pending_icon_rgba.assign((size_t)OUT_S * (size_t)OUT_S * 4, 255);
+    for (int dy = 0; dy < OUT_S; dy++) {
+        // Flip Y from OpenGL bottom-up to PNG top-down
+        int sy0 = side - 1 - ((dy + 1) * side) / OUT_S + 1;
+        int sy1 = side - 1 - (dy * side) / OUT_S + 1;
+        sy0 = std::clamp(sy0, 0, side - 1);
+        sy1 = std::clamp(sy1, sy0 + 1, side);
+        for (int dx = 0; dx < OUT_S; dx++) {
+            int sx0 = (dx * side) / OUT_S;
+            int sx1 = std::max(sx0 + 1, ((dx + 1) * side) / OUT_S);
+            sx1 = std::min(sx1, side);
+            uint64_t r = 0, g = 0, b = 0, cnt = 0;
+            for (int sy = sy0; sy < sy1; sy++) {
+                const uint8_t* row = sq.data() + (size_t)sy * (size_t)side * 4;
+                for (int sx = sx0; sx < sx1; sx++) {
+                    r += row[(size_t)sx * 4 + 0];
+                    g += row[(size_t)sx * 4 + 1];
+                    b += row[(size_t)sx * 4 + 2];
+                    cnt++;
+                }
+            }
+            if (cnt > 0) {
+                uint8_t* out = g_sp_pending_icon_rgba.data() + ((size_t)dy * OUT_S + (size_t)dx) * 4;
+                out[0] = (uint8_t)(r / cnt);
+                out[1] = (uint8_t)(g / cnt);
+                out[2] = (uint8_t)(b / cnt);
+                out[3] = 255;
+            }
+        }
+    }
+    g_sp_icon_captured_once = true;
 }
 void append_utf8(std::string& s, uint32_t cp) {
     if (cp < 0x80) s += (char)cp;

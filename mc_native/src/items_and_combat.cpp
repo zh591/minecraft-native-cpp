@@ -602,7 +602,86 @@ static bool draw_banner_icon(float x, float y, float sz, const std::string& rnam
     return true;
 }
 
-void draw_item_icon(float x, float y, float sz, int item_id, int count) {
+int get_default_item_max_damage(const std::string& rname) {
+    auto ends = [&](const char* s) {
+        size_t l = std::strlen(s);
+        return rname.size() >= l && rname.compare(rname.size() - l, l, s) == 0;
+    };
+    auto starts = [&](const char* p) {
+        size_t l = std::strlen(p);
+        return rname.size() >= l && rname.compare(0, l, p) == 0;
+    };
+    if (ends("_pickaxe") || ends("_axe") || ends("_shovel") || ends("_hoe") || ends("_sword")) {
+        if (starts("wooden_")) return 59;
+        if (starts("golden_")) return 32;
+        if (starts("stone_")) return 131;
+        if (starts("copper_")) return 190;
+        if (starts("iron_")) return 250;
+        if (starts("diamond_")) return 1561;
+        if (starts("netherite_")) return 2031;
+    }
+    if (ends("_helmet")) {
+        if (starts("leather_")) return 55;
+        if (starts("golden_")) return 77;
+        if (starts("chainmail_") || starts("iron_")) return 165;
+        if (starts("copper_")) return 121;
+        if (starts("diamond_")) return 363;
+        if (starts("netherite_")) return 407;
+        if (rname == "turtle_helmet") return 275;
+    }
+    if (ends("_chestplate")) {
+        if (starts("leather_")) return 80;
+        if (starts("golden_")) return 112;
+        if (starts("chainmail_") || starts("iron_")) return 240;
+        if (starts("copper_")) return 176;
+        if (starts("diamond_")) return 528;
+        if (starts("netherite_")) return 592;
+    }
+    if (ends("_leggings")) {
+        if (starts("leather_")) return 75;
+        if (starts("golden_")) return 105;
+        if (starts("chainmail_") || starts("iron_")) return 225;
+        if (starts("copper_")) return 165;
+        if (starts("diamond_")) return 495;
+        if (starts("netherite_")) return 555;
+    }
+    if (ends("_boots")) {
+        if (starts("leather_")) return 65;
+        if (starts("golden_")) return 91;
+        if (starts("chainmail_") || starts("iron_")) return 195;
+        if (starts("copper_")) return 143;
+        if (starts("diamond_")) return 429;
+        if (starts("netherite_")) return 481;
+    }
+    if (rname == "flint_and_steel" || rname == "fishing_rod" || rname == "wolf_armor" || rname == "brush") return 64;
+    if (rname == "shears") return 238;
+    if (rname == "carrot_on_a_stick") return 25;
+    if (rname == "warped_fungus_on_a_stick") return 100;
+    if (rname == "bow") return 384;
+    if (rname == "crossbow") return 465;
+    if (rname == "shield") return 336;
+    if (rname == "trident") return 250;
+    if (rname == "elytra") return 432;
+    if (rname == "mace") return 500;
+    return 0;
+}
+
+static void hsv_to_rgb_bar(float h, float& r, float& g, float& b) {
+    float hp = h * 6.0f;
+    int i = (int)std::floor(hp);
+    float f = hp - (float)i;
+    float q = 1.0f - f;
+    switch (i % 6) {
+        case 0: r = 1.0f; g = f;    b = 0.0f; break;
+        case 1: r = q;    g = 1.0f; b = 0.0f; break;
+        case 2: r = 0.0f; g = 1.0f; b = f;    break;
+        case 3: r = 0.0f; g = q;    b = 1.0f; break;
+        case 4: r = f;    g = 0.0f; b = 1.0f; break;
+        default: r = 1.0f; g = 0.0f; b = q;   break;
+    }
+}
+
+void draw_item_icon(float x, float y, float sz, int item_id, int count, int damage, int max_damage) {
     if (item_id <= 0) return;
     bool drew_tex = false;
     std::string rname = (item_id < (int)g_item_names.size()) ? g_item_names[item_id] : std::to_string(item_id);
@@ -703,6 +782,27 @@ void draw_item_icon(float x, float y, float sz, int item_id, int count) {
         if (underscore != std::string::npos && underscore + 1 < tag.size()) tag = tag.substr(underscore + 1);
         if (tag.size() > 4) tag = tag.substr(0, 4);
         g_ui.draw_string(tag, x + 3.0f, y + 4.0f, 0.85f, 1.0f, 1.0f, 1.0f, 1.0f, false);
+    }
+    if (damage > 0) {
+        int md = (max_damage > 0) ? max_damage : get_default_item_max_damage(rname);
+        if (md > 0) {
+            float u = sz / 16.0f;
+            float frac = std::clamp(1.0f - (float)damage / (float)md, 0.0f, 1.0f);
+            float bx = std::floor(x + 2.0f * u);
+            float by = std::floor(y + 13.0f * u);
+            float bw = std::max(2.0f, std::floor(13.0f * u));
+            float bh = std::max(2.0f, std::floor(2.0f * u));
+            float fh = std::max(1.0f, std::floor(1.0f * u));
+            float fw = std::floor(std::round(13.0f * frac) * u);
+            if (frac > 0.0f && fw < 1.0f) fw = 1.0f;
+            if (fw > bw) fw = bw;
+            float dr = 0.0f, dg = 1.0f, db = 0.0f;
+            hsv_to_rgb_bar(frac / 3.0f, dr, dg, db);
+            g_ui.draw_rect(bx, by, bw, bh, 0.0f, 0.0f, 0.0f, 1.0f);
+            if (fw > 0.0f) {
+                g_ui.draw_rect(bx, by, fw, fh, dr, dg, db, 1.0f);
+            }
+        }
     }
     if (count > 1) {
         float num_scale = std::max(1.0f, std::round(sz / 16.0f));

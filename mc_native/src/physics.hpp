@@ -969,6 +969,8 @@ public:
         // A/B tested against local Grim: folding gravity into the move() delta scored
         // 104 flags vs 77 for applying it to the post-move delta, so keep vanilla's
         // travelInAir order (move first, then d = delta.y - gravity).
+        const double pre_move_vx = vx;
+        const double pre_move_vz = vz;
         move(world, bd, vx, vy, vz);   // sets on_ground / h_collision from the clip
 
         if (!water && !lava) {
@@ -992,9 +994,9 @@ public:
                 }
             }
             // LivingEntity.jumpOutOfFluid: blocked horizontally and free 0.6 above
-            // the start position -> +0.3 boost, i.e. climbing out onto the bank.
+            // the start position along the intended (pre-zeroed) horizontal motion -> +0.3 boost.
             if (h_collision) {
-                AABB probe = shift_box(get_player_box(x, y, z), vx, vy + 0.6 - (y - start_y), vz);
+                AABB probe = shift_box(get_player_box(x, y, z), pre_move_vx * drag, vy + 0.6 - (y - start_y), pre_move_vz * drag);
                 if (!box_collides(world, bd, probe)) vy = 0.3;
             }
         } else if (lava) {

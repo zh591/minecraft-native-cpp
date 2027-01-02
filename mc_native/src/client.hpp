@@ -485,6 +485,8 @@ void parse_sign_nbt(Reader& r, SignData& out);
 struct SlotItem {
     int id = 0;
     int count = 0;
+    int damage = 0;
+    int max_damage = 0;
 };
 
 // ------------------------------------------------------------------ entities

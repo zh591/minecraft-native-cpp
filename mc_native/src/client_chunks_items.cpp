@@ -789,9 +789,13 @@ SlotItem NetClient::read_item_stack(Reader& r) {
             if (sf <= 3) r.str();
             else skip_nbt_root(r);
             break;
-        case mc_proto::data_comp::MAX_STACK_SIZE:
         case mc_proto::data_comp::MAX_DAMAGE:
+            item.max_damage = r.varint();
+            break;
         case mc_proto::data_comp::DAMAGE:
+            item.damage = r.varint();
+            break;
+        case mc_proto::data_comp::MAX_STACK_SIZE:
         case mc_proto::data_comp::RARITY:
         case mc_proto::data_comp::REPAIR_COST:
         case mc_proto::data_comp::ENCHANTABLE:

@@ -194,16 +194,41 @@ def compile_one(cpp_name: str, obj_dir: Path, extra_flags: list[str]) -> tuple[s
     return (cpp_name, True, dt, res.stderr.strip())
 
 
+def ensure_icon_obj(force: bool = False) -> Path | None:
+    if not IS_WIN:
+        return None
+    icon_rc = MC_NATIVE / "app_icon.rc"
+    icon_ico = MC_NATIVE / "mc_icon.ico"
+    icon_obj = BUILD_DIR / "app_icon.o"
+    if not icon_rc.is_file() or not icon_ico.is_file():
+        return None
+    need = force or not icon_obj.exists()
+    if not need:
+        om = icon_obj.stat().st_mtime
+        if icon_rc.stat().st_mtime > om or icon_ico.stat().st_mtime > om:
+            need = True
+    if need:
+        icon_obj.parent.mkdir(parents=True, exist_ok=True)
+        r = subprocess.run([WINDRES, rel(icon_rc), rel(icon_obj)], cwd=str(ROOT), capture_output=True, text=True, errors="replace")
+        if r.returncode != 0:
+            raise RuntimeError(f"Icon resource build failed:\n{r.stdout}\n{r.stderr}")
+    return icon_obj
+
+
 def ensure_assets_pack(force: bool = False) -> Path:
     pack_obj = MC_NATIVE / ("assets_pack.o" if IS_WIN else "assets_pack_linux.o")
     pack_py = MC_NATIVE / "pack_assets.py"
     pack_bin = MC_NATIVE / "assets_pack.bin"
+    pack_rc = MC_NATIVE / "assets_pack.rc"
+    icon_ico = MC_NATIVE / "mc_icon.ico"
     scan_dirs = [MC_NATIVE / "data", MC_NATIVE / "assets"]
 
     need_pack = force or not pack_obj.exists() or not pack_bin.exists()
     if not need_pack:
         obj_m = pack_obj.stat().st_mtime
         if pack_py.exists() and pack_py.stat().st_mtime > obj_m:
+            need_pack = True
+        elif IS_WIN and ((pack_rc.exists() and pack_rc.stat().st_mtime > obj_m) or (icon_ico.exists() and icon_ico.stat().st_mtime > obj_m)):
             need_pack = True
         else:
             for sdir in scan_dirs:
@@ -340,11 +365,13 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if do_normal:
+        icon_obj = ensure_icon_obj(force=args.clean)
+        normal_objs = ([icon_obj] if icon_obj else []) + list(srv_objs)
         build_variant(
             "normal",
             out_dir / f"mc_native{ext}",
             srv_cxx,
-            srv_objs,
+            normal_objs,
             srv_ld,
         )
 

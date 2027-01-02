@@ -57,6 +57,8 @@ void tick_survival_mining(bool hold_mine, bool started_this_tick = false);
 
 
 void save_screenshot_bmp(const char* filename);
+bool save_rgba_to_png_file(const std::filesystem::path& out_path, int w, int h, const uint8_t* rgba);
+void capture_world_thumbnail_64x64();
 
 void append_utf8(std::string& s, uint32_t cp);
 void pop_utf8(std::string& s);

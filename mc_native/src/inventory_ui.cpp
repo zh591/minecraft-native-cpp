@@ -114,7 +114,7 @@ void render_inventory_screen() {
                 g_ui_slots.push_back({slot_id, hit_x, hit_y, hit_sz, hit_sz, cid});
                 bool hover = (hx >= hit_x && hx < hit_x + hit_sz && hy >= hit_y && hy < hit_y + hit_sz);
                 if (item.id > 0 && item.count > 0) {
-                    draw_item_icon(ix, iy, isz, item.id, item.count);
+                    draw_item_icon(ix, iy, isz, item.id, item.count, item.damage, item.max_damage);
                 } else if (empty_icon_tex != 0) {
                     g_ui.draw_single_texture(empty_icon_tex, ix, iy, isz, isz, 0.0f, 0.0f, 1.0f, 1.0f,
                                              1.0f, 1.0f, 1.0f, 1.0f, g_win_w, g_win_h);
@@ -803,7 +803,7 @@ void render_inventory_screen() {
 
             // Floating cursor item stack attached to mouse
             if (g_cursor_item.id > 0 && g_cursor_item.count > 0) {
-                draw_item_icon(hx - 8.0f * gui_scale, hy - 8.0f * gui_scale, 16.0f * gui_scale, g_cursor_item.id, g_cursor_item.count);
+                draw_item_icon(hx - 8.0f * gui_scale, hy - 8.0f * gui_scale, 16.0f * gui_scale, g_cursor_item.id, g_cursor_item.count, g_cursor_item.damage, g_cursor_item.max_damage);
             }
 
             // Authentic Vanilla 26.2 purple-bordered tooltip with localized Chinese item name
@@ -834,6 +834,14 @@ void render_inventory_screen() {
 
             if (hovered_item.id > 0 && g_cursor_item.id == 0) {
                 std::vector<std::string> lines = {get_item_zh(hovered_item.id)};
+                int eff_max_dmg = hovered_item.max_damage;
+                if (eff_max_dmg <= 0 && hovered_item.damage > 0 && hovered_item.id < (int)g_item_names.size()) {
+                    eff_max_dmg = get_default_item_max_damage(g_item_names[hovered_item.id]);
+                }
+                if (hovered_item.damage > 0 && eff_max_dmg > 0) {
+                    int rem_d = std::max(0, eff_max_dmg - hovered_item.damage);
+                    lines.push_back(std::string((const char*)u8"耐久：") + std::to_string(rem_d) + " / " + std::to_string(eff_max_dmg));
+                }
                 if (g_advanced_tooltips && hovered_item.id < (int)g_item_names.size()) {
                     lines.push_back("minecraft:" + g_item_names[hovered_item.id]);
                 }

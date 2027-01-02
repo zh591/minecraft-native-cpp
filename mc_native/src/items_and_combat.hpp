@@ -66,7 +66,8 @@ void load_item_data();
 
 
 
-void draw_item_icon(float x, float y, float sz, int item_id, int count);
+int get_default_item_max_damage(const std::string& rname);
+void draw_item_icon(float x, float y, float sz, int item_id, int count, int damage = 0, int max_damage = 0);
 
 
 float get_attack_cooldown_sec(int item_id);

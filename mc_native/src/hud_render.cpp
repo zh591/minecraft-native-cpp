@@ -120,7 +120,7 @@ void render_2d_hud(const GameLoopState& gs, float ex, float ey, float ez,
                     if (item.id > 0 && item.count > 0) {
                         float ix = real_hb_x + (3.0f + (float)i * 20.0f) * hud_scale;
                         float iy = real_hb_y + 3.0f * hud_scale;
-                        draw_item_icon(ix, iy, 16.0f * hud_scale, item.id, item.count);
+                        draw_item_icon(ix, iy, 16.0f * hud_scale, item.id, item.count, item.damage, item.max_damage);
                     }
                 }
             }
@@ -143,7 +143,7 @@ void render_2d_hud(const GameLoopState& gs, float ex, float ey, float ez,
                     } else {
                         g_ui.draw_rect(oh_x + 2.0f * hud_scale, oh_y + 1.0f * hud_scale, 22.0f * hud_scale, 22.0f * hud_scale, 0.1f, 0.1f, 0.1f, 0.65f);
                     }
-                    draw_item_icon(oh_x + 3.0f * hud_scale, oh_y + 4.0f * hud_scale, 16.0f * hud_scale, off_it.id, off_it.count);
+                    draw_item_icon(oh_x + 3.0f * hud_scale, oh_y + 4.0f * hud_scale, 16.0f * hud_scale, off_it.id, off_it.count, off_it.damage, off_it.max_damage);
                 }
             }
 
@@ -775,6 +775,7 @@ void render_hud_overlays(const GameLoopState& gs, const Mat4& proj, const Mat4& 
                 g_meteor_picker.cr.clear_hitboxes();
                 g_meteor_picker.close_btn_rect = {};
                 g_meteor_picker.clear_confirm_hitboxes();
+                g_meteor_picker.clear_queue_hitboxes();
 
                 auto get_picker_item_zh = [&](int iid) -> std::string {
                     if (iid <= 0 || iid >= (int)g_item_names.size()) return "item_" + std::to_string(iid);
@@ -863,14 +864,36 @@ void render_hud_overlays(const GameLoopState& gs, const Mat4& proj, const Mat4& 
                     g_ui.draw_string(kPTabNames[g_meteor_picker.cr.active_tab], cx + 8.0f * c_scale, cy + 6.0f * c_scale, ctxt, 0.25f, 0.25f, 0.25f, 1.0f, false);
                 }
 
-                // 9x5 Scrollable Item Grid
+                // 9x5 Scrollable Item Grid (inject special "饱和度选项" tile in Food & Search tabs)
                 auto list = g_meteor_picker.cr.get_visible_list(g_item_names, get_picker_item_zh);
+                bool show_food_sat = false;
+                if (g_meteor_picker.cr.active_tab == 8) {
+                    show_food_sat = true;
+                } else if (g_meteor_picker.cr.active_tab == CreativeInventoryState::TAB_SEARCH) {
+                    std::string sq = g_meteor_picker.cr.search_text;
+                    std::string sql = sq;
+                    for (char& ch : sql) ch = (char)std::tolower((unsigned char)ch);
+                    if (sq.empty() ||
+                        sq.find((const char*)u8"饱和") != std::string::npos ||
+                        sq.find((const char*)u8"饱食") != std::string::npos ||
+                        sq.find((const char*)u8"食物") != std::string::npos ||
+                        sql.find("food") != std::string::npos ||
+                        sql.find("sat") != std::string::npos ||
+                        sql.find("hunger") != std::string::npos) {
+                        show_food_sat = true;
+                    }
+                }
+                if (show_food_sat) {
+                    list.insert(list.begin(), MeteorItemPickerState::SPECIAL_FOOD_SAT_ID);
+                }
+
                 int total_rows = ((int)list.size() + 8) / 9;
                 g_meteor_picker.cr.max_scroll_row = std::max(0, total_rows - 5);
                 g_meteor_picker.cr.scroll_row = std::clamp(g_meteor_picker.cr.scroll_row, 0, g_meteor_picker.cr.max_scroll_row);
                 int start_idx = g_meteor_picker.cr.scroll_row * 9;
                 int cnt_vis = std::clamp((int)list.size() - start_idx, 0, 45);
                 g_meteor_picker.cr.grid_count = cnt_vis;
+                int cooked_beef_icon_id = lookup_picker_id("cooked_beef");
                 for (int i = 0; i < cnt_vis; i++) {
                     int r = i / 9, c = i % 9;
                     int iid = list[start_idx + i];
@@ -879,10 +902,47 @@ void render_hud_overlays(const GameLoopState& gs, const Mat4& proj, const Mat4& 
                     float isz = 16.0f * c_scale;
                     g_meteor_picker.cr.grid_rects[i] = { ix - c_scale, iy - c_scale, 18.0f * c_scale, 18.0f * c_scale };
                     g_meteor_picker.cr.grid_item_ids[i] = iid;
-                    draw_item_icon(ix, iy, isz, iid, 1);
+
+                    if (iid == MeteorItemPickerState::SPECIAL_FOOD_SAT_ID) {
+                        g_ui.draw_rect(ix - 0.5f * c_scale, iy - 0.5f * c_scale, isz + c_scale, isz + c_scale, 0.96f, 0.72f, 0.18f, 0.85f);
+                        g_ui.draw_rect(ix, iy, isz, isz, 0.24f, 0.18f, 0.06f, 0.92f);
+                        if (cooked_beef_icon_id > 0) draw_item_icon(ix, iy, isz, cooked_beef_icon_id, 1);
+                        float bts = std::max(0.75f, c_scale * 0.55f);
+                        const char* btxt = (const char*)u8"饱";
+                        float btw = g_ui.text_width(btxt, bts);
+                        g_ui.draw_rect(ix + isz - btw - 2.0f, iy + isz - 8.0f * bts - 1.0f, btw + 2.0f, 8.0f * bts + 1.0f, 0.75f, 0.50f, 0.05f, 0.95f);
+                        g_ui.draw_string(btxt, ix + isz - btw - 1.0f, iy + isz - 8.0f * bts, bts, 1.0f, 0.96f, 0.70f, 1.0f, true);
+                    } else {
+                        draw_item_icon(ix, iy, isz, iid, 1);
+                    }
+
+                    // Show selected badge & green outline if item is in multi-item queue
+                    int qidx = -1;
+                    if (iid == MeteorItemPickerState::SPECIAL_FOOD_SAT_ID) {
+                        qidx = g_meteor_picker.find_in_queue("food_pts");
+                    } else if (iid > 0 && iid < (int)g_item_names.size()) {
+                        qidx = g_meteor_picker.find_in_queue(g_item_names[iid]);
+                    }
+                    if (qidx >= 0) {
+                        float bt = std::max(1.0f, std::floor(c_scale * 0.75f));
+                        g_ui.draw_rect(ix - bt, iy - bt, isz + bt * 2.0f, bt, 0.25f, 0.92f, 0.42f, 0.98f);
+                        g_ui.draw_rect(ix - bt, iy + isz, isz + bt * 2.0f, bt, 0.25f, 0.92f, 0.42f, 0.98f);
+                        g_ui.draw_rect(ix - bt, iy, bt, isz, 0.25f, 0.92f, 0.42f, 0.98f);
+                        g_ui.draw_rect(ix + isz, iy, bt, isz, 0.25f, 0.92f, 0.42f, 0.98f);
+                        std::string bq = (g_meteor_picker.queue[qidx].is_food_sat ? "+" : "x") + std::to_string(g_meteor_picker.queue[qidx].qty);
+                        float bqs = std::max(0.7f, c_scale * 0.50f);
+                        float bqw = g_ui.text_width(bq, bqs);
+                        g_ui.draw_rect(ix + isz - bqw - 2.0f, iy, bqw + 2.0f, 8.0f * bqs + 1.0f, 0.08f, 0.42f, 0.16f, 0.95f);
+                        g_ui.draw_string(bq, ix + isz - bqw - 1.0f, iy + 0.5f, bqs, 0.92f, 1.0f, 0.92f, 1.0f, true);
+                    }
+
                     if (!g_meteor_picker.confirm_open && g_meteor_picker.cr.grid_rects[i].hit(hx, hy)) {
-                        g_ui.draw_rect(ix, iy, isz, isz, 1.0f, 1.0f, 1.0f, 0.45f);
-                        p_tooltip = get_picker_item_zh(iid);
+                        g_ui.draw_rect(ix, iy, isz, isz, 1.0f, 1.0f, 1.0f, 0.40f);
+                        if (iid == MeteorItemPickerState::SPECIAL_FOOD_SAT_ID) {
+                            p_tooltip = (const char*)u8"饱和度选项（自动选最快方式增加饱食度）";
+                        } else {
+                            p_tooltip = get_picker_item_zh(iid);
+                        }
                     }
                 }
 
@@ -894,20 +954,87 @@ void render_hud_overlays(const GameLoopState& gs, const Mat4& proj, const Mat4& 
                 GLuint sc_tex = (g_meteor_picker.cr.max_scroll_row > 0) ? g_tex_cr_scroller : g_tex_cr_scroller_dis;
                 if (sc_tex) g_ui.draw_single_texture(sc_tex, stx, thumb_y, stw, 15.0f * c_scale, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, g_win_w, g_win_h);
 
-                // Bottom strip inside panel (replaces hotbar slots): hint + Back button
+                // Bottom strip inside panel (replaces hotbar slots): Clear + Plan(N) + Back when multi-selecting
                 float by_strip = std::floor(cy + 111.0f * c_scale);
                 float bh_strip = 18.0f * c_scale;
-                g_ui.draw_rect(cx + 8.0f * c_scale, by_strip, 162.0f * c_scale, bh_strip, 0.16f, 0.17f, 0.22f, 0.94f);
-                g_ui.draw_string((const char*)u8"点击物品设定获取目标", cx + 13.0f * c_scale,
-                                 std::floor(by_strip + (bh_strip - 8.0f * ctxt) * 0.5f), ctxt, 0.92f, 0.94f, 0.98f, 1.0f, true);
+                float bx_strip = cx + 8.0f * c_scale;
+                float bw_strip = 162.0f * c_scale;
                 float cl_w = 34.0f * c_scale;
-                CrRect back_r = { cx + 8.0f * c_scale + 162.0f * c_scale - cl_w, by_strip, cl_w, bh_strip };
+                CrRect back_r = { bx_strip + bw_strip - cl_w, by_strip, cl_w, bh_strip };
                 g_meteor_picker.close_btn_rect = back_r;
+
+                if (g_meteor_picker.queue.empty()) {
+                    g_ui.draw_rect(bx_strip, by_strip, bw_strip, bh_strip, 0.16f, 0.17f, 0.22f, 0.94f);
+                    g_ui.draw_string((const char*)u8"点击物品设定 / 多选规划", bx_strip + 5.0f * c_scale,
+                                     std::floor(by_strip + (bh_strip - 8.0f * ctxt) * 0.5f), ctxt, 0.92f, 0.94f, 0.98f, 1.0f, true);
+                } else {
+                    float clr_w = 30.0f * c_scale;
+                    float gap_s = 3.0f * c_scale;
+                    float run_w = bw_strip - clr_w - cl_w - gap_s * 2.0f;
+                    CrRect clr_r = { bx_strip, by_strip, clr_w, bh_strip };
+                    CrRect run_r = { bx_strip + clr_w + gap_s, by_strip, run_w, bh_strip };
+                    g_meteor_picker.queue_clear_rect = clr_r;
+                    g_meteor_picker.queue_run_rect = run_r;
+                    bool clr_hov = !g_meteor_picker.confirm_open && clr_r.hit(hx, hy);
+                    bool run_hov = !g_meteor_picker.confirm_open && run_r.hit(hx, hy);
+                    g_ui.draw_rect(clr_r.x, clr_r.y, clr_r.w, clr_r.h, clr_hov ? 0.36f : 0.22f, clr_hov ? 0.36f : 0.23f, clr_hov ? 0.42f : 0.28f, 0.96f);
+                    g_ui.draw_rect(run_r.x, run_r.y, run_r.w, run_r.h, run_hov ? 0.22f : 0.15f, run_hov ? 0.72f : 0.56f, run_hov ? 0.34f : 0.24f, 0.98f);
+                    std::string clr_t = (const char*)u8"清空";
+                    std::string run_t = std::string((const char*)u8"开始规划 (") + std::to_string(g_meteor_picker.queue.size()) + ")";
+                    float clrtw = g_ui.text_width(clr_t, ctxt);
+                    float runtw = g_ui.text_width(run_t, ctxt);
+                    g_ui.draw_string(clr_t, std::floor(clr_r.x + (clr_r.w - clrtw) * 0.5f),
+                                     std::floor(clr_r.y + (clr_r.h - 8.0f * ctxt) * 0.5f), ctxt, 1.0f, 1.0f, 1.0f, 1.0f, true);
+                    g_ui.draw_string(run_t, std::floor(run_r.x + (run_r.w - runtw) * 0.5f),
+                                     std::floor(run_r.y + (run_r.h - 8.0f * ctxt) * 0.5f), ctxt, 1.0f, 1.0f, 1.0f, 1.0f, true);
+                }
                 bool back_hov = !g_meteor_picker.confirm_open && back_r.hit(hx, hy);
                 g_ui.draw_rect(back_r.x, back_r.y, back_r.w, back_r.h, back_hov ? 0.65f : 0.48f, back_hov ? 0.22f : 0.16f, back_hov ? 0.24f : 0.18f, 0.98f);
                 float btw = g_ui.text_width((const char*)u8"返回", ctxt);
                 g_ui.draw_string((const char*)u8"返回", std::floor(back_r.x + (back_r.w - btw) * 0.5f),
                                  std::floor(back_r.y + (back_r.h - 8.0f * ctxt) * 0.5f), ctxt, 1.0f, 1.0f, 1.0f, 1.0f, true);
+
+                // Floating selected-items queue chip bar right below bottom creative tabs (when non-empty)
+                if (!g_meteor_picker.queue.empty()) {
+                    float qb_ts = std::max(1.0f, std::min(1.6f, ctxt * 0.85f));
+                    float chip_h = std::max(22.0f, 8.0f * qb_ts + 12.0f);
+                    float qb_y = std::min((float)g_win_h - chip_h - 6.0f, cy + 166.0f * c_scale);
+                    float qb_pad = 6.0f;
+                    float qb_x = std::max(10.0f, cx - 20.0f);
+                    float qb_max_w = std::min((float)g_win_w - 20.0f, cw + 40.0f);
+                    qb_x = std::floor(((float)g_win_w - qb_max_w) * 0.5f);
+                    g_meteor_picker.queue_bar_rect = { qb_x, qb_y - 4.0f, qb_max_w, chip_h + 8.0f };
+                    g_ui.draw_rect(qb_x, qb_y - 4.0f, qb_max_w, chip_h + 8.0f, 0.06f, 0.07f, 0.11f, 0.92f);
+                    g_ui.draw_rect(qb_x, qb_y - 4.0f, qb_max_w, 1.5f, 0.25f, 0.85f, 0.42f, 0.90f);
+                    float qx = qb_x + qb_pad;
+                    std::string qhdr = (const char*)u8"已选：";
+                    g_ui.draw_string(qhdr, qx, std::floor(qb_y + (chip_h - 8.0f * qb_ts) * 0.5f), qb_ts, 0.72f, 0.95f, 0.76f, 1.0f, true);
+                    qx += g_ui.text_width(qhdr, qb_ts) + 4.0f;
+                    int shown_chips = 0;
+                    for (size_t qi = 0; qi < g_meteor_picker.queue.size() && shown_chips < 8; qi++) {
+                        const auto& pe = g_meteor_picker.queue[qi];
+                        std::string clbl = (pe.is_food_sat ? (std::string((const char*)u8"饱+") + std::to_string(pe.qty))
+                                                           : (pe.zh + "x" + std::to_string(pe.qty))) + " ×";
+                        float cw_i = g_ui.text_width(clbl, qb_ts) + 12.0f;
+                        if (qx + cw_i > qb_x + qb_max_w - qb_pad) break;
+                        CrRect cr_i = { qx, qb_y, cw_i, chip_h };
+                        g_meteor_picker.queue_chip_rects[shown_chips] = cr_i;
+                        bool chov = !g_meteor_picker.confirm_open && cr_i.hit(hx, hy);
+                        g_ui.draw_rect(cr_i.x, cr_i.y, cr_i.w, cr_i.h,
+                                     pe.is_food_sat ? (chov ? 0.65f : 0.46f) : (chov ? 0.34f : 0.18f),
+                                     pe.is_food_sat ? (chov ? 0.44f : 0.32f) : (chov ? 0.24f : 0.22f),
+                                     pe.is_food_sat ? (chov ? 0.14f : 0.08f) : (chov ? 0.26f : 0.34f), 0.96f);
+                        g_ui.draw_string(clbl, cr_i.x + 6.0f, std::floor(cr_i.y + (cr_i.h - 8.0f * qb_ts) * 0.5f),
+                                         qb_ts, 1.0f, 1.0f, 1.0f, 1.0f, true);
+                        qx += cw_i + 5.0f;
+                        shown_chips++;
+                    }
+                    g_meteor_picker.queue_chip_count = shown_chips;
+                    if ((int)g_meteor_picker.queue.size() > shown_chips) {
+                        std::string more = "+" + std::to_string((int)g_meteor_picker.queue.size() - shown_chips);
+                        g_ui.draw_string(more, qx, std::floor(qb_y + (chip_h - 8.0f * qb_ts) * 0.5f), qb_ts, 0.78f, 0.80f, 0.86f, 1.0f, true);
+                    }
+                }
 
                 // Hover tooltip on item grid / tabs
                 if (!g_meteor_picker.confirm_open && !p_tooltip.empty()) {
@@ -921,14 +1048,16 @@ void render_hud_overlays(const GameLoopState& gs, const Mat4& proj, const Mat4& 
                     g_ui.draw_string(p_tooltip, ttx + 5.0f, tty + 4.0f, tt_sc, 1.0f, 1.0f, 1.0f, 1.0f, true);
                 }
 
-                // Confirmation + Quantity Modal
+                // Confirmation + Quantity Modal (supports both normal items & smart food saturation option)
                 if (g_meteor_picker.confirm_open) {
+                    bool is_fs = g_meteor_picker.confirm_is_food_sat;
                     float ar = 0.57f, ag = 0.30f, ab = 0.88f;
                     g_meteor.accent_rgb(ar, ag, ab);
+                    if (is_fs) { ar = 0.88f; ag = 0.64f; ab = 0.16f; }
                     g_ui.draw_rect(0.0f, 0.0f, (float)g_win_w, (float)g_win_h, 0.0f, 0.0f, 0.0f, 0.55f);
 
-                    float mw = std::clamp((float)g_win_w * 0.48f, 380.0f, 520.0f);
-                    float mh = std::clamp((float)g_win_h * 0.54f, 290.0f, 360.0f);
+                    float mw = std::clamp((float)g_win_w * 0.52f, 420.0f, 560.0f);
+                    float mh = std::clamp((float)g_win_h * 0.56f, 300.0f, 370.0f);
                     float mx0 = std::floor(((float)g_win_w - mw) * 0.5f);
                     float my0 = std::floor(((float)g_win_h - mh) * 0.5f);
                     g_meteor_picker.confirm_rect = { mx0, my0, mw, mh };
@@ -937,28 +1066,38 @@ void render_hud_overlays(const GameLoopState& gs, const Mat4& proj, const Mat4& 
                     g_ui.draw_rect(mx0, my0, mw, mh, 0.08f, 0.09f, 0.13f, 0.98f);
                     g_ui.draw_rect(mx0, my0, mw, 38.0f, ar * 0.80f, ag * 0.80f, ab * 0.80f, 0.98f);
                     float mts = 2.0f;
-                    std::string mtitle = (const char*)u8"是否设定获取该物品？";
+                    std::string mtitle = is_fs
+                        ? (const char*)u8"饱和度选项（设定需增加的饱食度）"
+                        : (const char*)u8"是否设定获取该物品？";
                     float mtw = g_ui.text_width(mtitle, mts);
                     g_ui.draw_string(mtitle, std::floor(mx0 + (mw - mtw) * 0.5f), std::floor(my0 + (38.0f - 8.0f * mts) * 0.5f),
                                      mts, 1.0f, 1.0f, 1.0f, 1.0f, true);
 
-                    // Item icon + Name + key
+                    // Item icon + Name + key/description
                     float icon_sz_m = 48.0f;
                     float pad_m = 18.0f;
                     float iy_m = my0 + 54.0f;
                     g_ui.draw_rect(mx0 + pad_m - 2.0f, iy_m - 2.0f, icon_sz_m + 4.0f, icon_sz_m + 4.0f, 0.25f, 0.27f, 0.34f, 0.95f);
                     g_ui.draw_rect(mx0 + pad_m, iy_m, icon_sz_m, icon_sz_m, 0.12f, 0.13f, 0.18f, 0.98f);
-                    draw_item_icon(mx0 + pad_m + 4.0f, iy_m + 4.0f, icon_sz_m - 8.0f, g_meteor_picker.confirm_item_id, 1);
-                    g_ui.draw_string(g_meteor_picker.confirm_item_zh, mx0 + pad_m + icon_sz_m + 14.0f, iy_m + 6.0f, 2.0f, 1.0f, 1.0f, 1.0f, 1.0f, true);
-                    g_ui.draw_string("minecraft:" + g_meteor_picker.confirm_item_key, mx0 + pad_m + icon_sz_m + 14.0f, iy_m + 30.0f, 1.5f, 0.68f, 0.72f, 0.80f, 1.0f, true);
+                    int disp_iid = is_fs ? cooked_beef_icon_id : g_meteor_picker.confirm_item_id;
+                    if (disp_iid > 0) draw_item_icon(mx0 + pad_m + 4.0f, iy_m + 4.0f, icon_sz_m - 8.0f, disp_iid, 1);
+                    if (is_fs) {
+                        g_ui.draw_string((const char*)u8"自动获取饱和度", mx0 + pad_m + icon_sz_m + 14.0f, iy_m + 4.0f, 2.0f, 1.0f, 0.92f, 0.62f, 1.0f, true);
+                        g_ui.draw_string((const char*)u8"按动物密度自动选最快方式（优先牛/狩猎烧烤）", mx0 + pad_m + icon_sz_m + 14.0f, iy_m + 30.0f, 1.35f, 0.78f, 0.80f, 0.86f, 1.0f, true);
+                    } else {
+                        g_ui.draw_string(g_meteor_picker.confirm_item_zh, mx0 + pad_m + icon_sz_m + 14.0f, iy_m + 6.0f, 2.0f, 1.0f, 1.0f, 1.0f, 1.0f, true);
+                        g_ui.draw_string("minecraft:" + g_meteor_picker.confirm_item_key, mx0 + pad_m + icon_sz_m + 14.0f, iy_m + 30.0f, 1.5f, 0.68f, 0.72f, 0.80f, 1.0f, true);
+                    }
 
-                    // Quantity adjustment row: [-16] [-1] [ qty ] [+1] [+16]
+                    // Quantity adjustment row
                     float qy = iy_m + icon_sz_m + 20.0f;
                     float qh = 40.0f;
                     float qgap = 8.0f;
                     float adj_w = 60.0f;
                     float box_w = mw - pad_m * 2.0f - adj_w * 4.0f - qgap * 4.0f;
-                    const char* adj_lbl[4] = { "-16", "-1", "+1", "+16" };
+                    static const char* kItemAdjLbl[4] = { "-16", "-1", "+1", "+16" };
+                    static const char* kFoodAdjLbl[4] = { "-20", "-5", "+5", "+20" };
+                    const char* const* adj_lbl = is_fs ? kFoodAdjLbl : kItemAdjLbl;
                     float cur_x = mx0 + pad_m;
                     for (int ai = 0; ai < 2; ai++) {
                         CrRect r = { cur_x, qy, adj_w, qh };
@@ -991,12 +1130,14 @@ void render_hud_overlays(const GameLoopState& gs, const Mat4& proj, const Mat4& 
                         cur_x += adj_w + qgap;
                     }
 
-                    // Quick presets: x1, x8, x16, x32, x64
+                    // Quick presets
                     float py_p = qy + qh + 12.0f;
                     float ph_p = 34.0f;
                     float pgap = 8.0f;
                     float pw_p = std::floor((mw - pad_m * 2.0f - pgap * 4.0f) / 5.0f);
-                    static const int kPre[5] = { 1, 8, 16, 32, 64 };
+                    static const int kItemPre[5] = { 1, 8, 16, 32, 64 };
+                    static const int kFoodPre[5] = { 10, 20, 40, 80, 120 };
+                    const int* kPre = is_fs ? kFoodPre : kItemPre;
                     for (int pi = 0; pi < 5; pi++) {
                         float w_i = (pi == 4) ? (mw - pad_m * 2.0f - 4.0f * (pw_p + pgap)) : pw_p;
                         CrRect pr = { mx0 + pad_m + (float)pi * (pw_p + pgap), py_p, w_i, ph_p };
@@ -1007,27 +1148,38 @@ void render_hud_overlays(const GameLoopState& gs, const Mat4& proj, const Mat4& 
                                      act ? ar * 0.72f : (hov ? 0.24f : 0.14f),
                                      act ? ag * 0.72f : (hov ? 0.26f : 0.16f),
                                      act ? ab * 0.72f : (hov ? 0.34f : 0.22f), 0.96f);
-                        std::string pl = "x" + std::to_string(kPre[pi]);
+                        std::string pl = (is_fs ? "+" : "x") + std::to_string(kPre[pi]);
                         float tw = g_ui.text_width(pl, 2.0f);
                         g_ui.draw_string(pl, std::floor(pr.x + (pr.w - tw) * 0.5f), std::floor(pr.y + (pr.h - 16.0f) * 0.5f), 2.0f, 1.0f, 1.0f, 1.0f, 1.0f, true);
                     }
 
-                    // OK / Cancel buttons
+                    // 3 clean action buttons: [加入多选清单] [立即开始] [取消]
                     float by_m = my0 + mh - 56.0f;
                     float bh_m = 40.0f;
-                    float ok_w = std::floor((mw - pad_m * 2.0f - 12.0f) * 0.62f);
-                    float ca_w = mw - pad_m * 2.0f - 12.0f - ok_w;
-                    CrRect okr = { mx0 + pad_m, by_m, ok_w, bh_m };
-                    CrRect car = { mx0 + pad_m + ok_w + 12.0f, by_m, ca_w, bh_m };
+                    float avail_w = mw - pad_m * 2.0f - 20.0f;
+                    float add_w = std::floor(avail_w * 0.40f);
+                    float ok_w = std::floor(avail_w * 0.38f);
+                    float ca_w = avail_w - add_w - ok_w;
+                    CrRect addr = { mx0 + pad_m, by_m, add_w, bh_m };
+                    CrRect okr = { mx0 + pad_m + add_w + 10.0f, by_m, ok_w, bh_m };
+                    CrRect car = { mx0 + pad_m + add_w + ok_w + 20.0f, by_m, ca_w, bh_m };
+                    g_meteor_picker.add_queue_rect = addr;
                     g_meteor_picker.ok_rect = okr;
                     g_meteor_picker.cancel_rect = car;
-                    bool ok_hov = okr.hit(hx, hy), ca_hov = car.hit(hx, hy);
+                    bool add_hov = addr.hit(hx, hy), ok_hov = okr.hit(hx, hy), ca_hov = car.hit(hx, hy);
+                    g_ui.draw_rect(addr.x, addr.y, addr.w, addr.h, add_hov ? 0.38f : 0.28f, add_hov ? 0.32f : 0.22f, add_hov ? 0.72f : 0.56f, 0.98f);
                     g_ui.draw_rect(okr.x, okr.y, okr.w, okr.h, ok_hov ? 0.22f : 0.16f, ok_hov ? 0.68f : 0.54f, ok_hov ? 0.32f : 0.24f, 0.98f);
                     g_ui.draw_rect(car.x, car.y, car.w, car.h, ca_hov ? 0.48f : 0.26f, ca_hov ? 0.18f : 0.16f, ca_hov ? 0.20f : 0.20f, 0.98f);
-                    float ok_tw = g_ui.text_width((const char*)u8"确认设定并获取", 2.0f);
-                    float ca_tw = g_ui.text_width((const char*)u8"取消", 2.0f);
-                    g_ui.draw_string((const char*)u8"确认设定并获取", std::floor(okr.x + (okr.w - ok_tw) * 0.5f), std::floor(okr.y + (okr.h - 16.0f) * 0.5f), 2.0f, 1.0f, 1.0f, 1.0f, 1.0f, true);
-                    g_ui.draw_string((const char*)u8"取消", std::floor(car.x + (car.w - ca_tw) * 0.5f), std::floor(car.y + (car.h - 16.0f) * 0.5f), 2.0f, 1.0f, 1.0f, 1.0f, 1.0f, true);
+                    float bts_m = 1.85f;
+                    const char* add_lbl = (const char*)u8"加入多选清单";
+                    const char* ok_lbl = g_meteor_picker.queue.empty() ? (const char*)u8"立即开始" : (const char*)u8"合并并开始";
+                    const char* ca_lbl = (const char*)u8"取消";
+                    g_ui.draw_string(add_lbl, std::floor(addr.x + (addr.w - g_ui.text_width(add_lbl, bts_m)) * 0.5f),
+                                     std::floor(addr.y + (addr.h - 8.0f * bts_m) * 0.5f), bts_m, 1.0f, 1.0f, 1.0f, 1.0f, true);
+                    g_ui.draw_string(ok_lbl, std::floor(okr.x + (okr.w - g_ui.text_width(ok_lbl, bts_m)) * 0.5f),
+                                     std::floor(okr.y + (okr.h - 8.0f * bts_m) * 0.5f), bts_m, 1.0f, 1.0f, 1.0f, 1.0f, true);
+                    g_ui.draw_string(ca_lbl, std::floor(car.x + (car.w - g_ui.text_width(ca_lbl, bts_m)) * 0.5f),
+                                     std::floor(car.y + (car.h - 8.0f * bts_m) * 0.5f), bts_m, 1.0f, 1.0f, 1.0f, 1.0f, true);
                 }
             }
         }

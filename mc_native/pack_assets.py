@@ -213,7 +213,11 @@ def main() -> None:
         buf.extend(comp)
 
     OUT_BIN.write_bytes(bytes(buf))
-    OUT_RC.write_text('101 RCDATA "assets_pack.bin"\n', encoding="utf-8")
+    rc_lines = []
+    if (OUT_RC.parent / "mc_icon.ico").is_file():
+        rc_lines.append('1 ICON "mc_icon.ico"')
+    rc_lines.append('101 RCDATA "assets_pack.bin"')
+    OUT_RC.write_text("\n".join(rc_lines) + "\n", encoding="utf-8")
 
     print(f"Packed {len(entries)} files into {OUT_BIN}")
     print(f"Uncompressed total: {total_raw:,} bytes ({total_raw / (1024 * 1024):.2f} MB)")

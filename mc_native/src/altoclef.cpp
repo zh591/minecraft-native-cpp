@@ -87,7 +87,8 @@ bool is_food_drop_item(int item_id) {
 }
 
 bool is_food_or_meat_key(const std::string& k) {
-    return k == "beef" || k == "cooked_beef" || k == "porkchop" || k == "cooked_porkchop" ||
+    return altoclef_is_food_pts_key(k) ||
+           k == "beef" || k == "cooked_beef" || k == "porkchop" || k == "cooked_porkchop" ||
            k == "mutton" || k == "cooked_mutton" || k == "chicken" || k == "cooked_chicken" ||
            k == "rabbit" || k == "cooked_rabbit" || k == "cod" || k == "cooked_cod" ||
            k == "salmon" || k == "cooked_salmon" || k == "bread" || k == "apple" ||
@@ -282,27 +283,33 @@ public:
         last_hp_ = cur_hp;
 
         bool eye_wet = g_player.is_eye_in_water(g_world, g_blockdata);
+        if (air_rescue_cd_ > 0) air_rescue_cd_--;
+        int air_t = g_client.air_ticks.load();
         if (eye_wet) {
             submerged_ticks_++;
-            if (submerged_ticks_ >= 24) {
-                if (submerged_ticks_ == 24) {
-                    log_debug("[ALTO_AIR] rescue at (" + std::to_string((int)std::floor(g_player.x)) + "," +
-                              std::to_string((int)std::floor(g_player.y)) + "," +
-                              std::to_string((int)std::floor(g_player.z)) + ")");
-                }
+            bool low_air = (air_t <= 160 || submerged_ticks_ >= 90);
+            bool allow_trig = (air_rescue_cd_ == 0 || air_t <= 80);
+            if (!rescuing_air_ && low_air && allow_trig) {
+                log_debug("[ALTO_AIR] rescue at (" + std::to_string((int)std::floor(g_player.x)) + "," +
+                          std::to_string((int)std::floor(g_player.y)) + "," +
+                          std::to_string((int)std::floor(g_player.z)) + ") air=" + std::to_string(air_t));
                 rescuing_air_ = true;
-                air_hold_ticks_ = 30;
-                if (submerged_ticks_ == 24) air_stuck_ticks_ = 0;
+                air_hold_ticks_ = 25;
+                air_stuck_ticks_ = 0;
+            }
+            if (rescuing_air_) {
+                air_hold_ticks_ = 25;
             }
         } else {
             submerged_ticks_ = std::max(0, submerged_ticks_ - 2);
             if (rescuing_air_) {
                 air_hold_ticks_--;
-                // Stay afloat to refill oxygen & hop onto dry land (cap at 60 extra ticks so open oceans don't stall)
-                if ((air_hold_ticks_ <= 0 && !g_player.in_water) || air_hold_ticks_ <= -60) {
+                // Stay afloat briefly to refill oxygen & hop onto dry land (cap bank hop so open oceans don't stall)
+                if ((air_hold_ticks_ <= 0 && !g_player.in_water) || air_hold_ticks_ <= -25) {
                     rescuing_air_ = false;
                     air_hold_ticks_ = 0;
                     air_stuck_ticks_ = 0;
+                    air_rescue_cd_ = 45;
                 }
             }
         }
@@ -388,6 +395,14 @@ public:
                 return;
             }
 
+            auto is_dry_pocket = [&](int ax, int ay, int az) -> bool {
+                uint16_t s0 = g_world.get(ax, ay, az);
+                uint16_t s1 = g_world.get(ax, ay + 1, az);
+                if (!is_passable_place(ax, ay, az) || !is_passable_place(ax, ay + 1, az)) return false;
+                if (s0 < g_blockdata.nStates && g_blockdata.states[s0].fluid != 0) return false;
+                if (s1 < g_blockdata.nStates && g_blockdata.states[s1].fluid != 0) return false;
+                return true;
+            };
             auto has_open_air = [&](int ax, int ay, int az) -> bool {
                 uint16_t st0 = g_world.get(ax, ay, az);
                 if (st0 == 0 || g_blockdata.is_air(st0)) return true;
@@ -450,7 +465,7 @@ public:
                     if (!is_passable_place(nx, ny, nz) || !is_passable_place(nx, ny + 1, nz)) continue;
                     int8_t init_d = (fdir == 6) ? (int8_t)di : fdir;
                     slot = init_d;
-                    if (has_open_air(nx, ny + 1, nz)) {
+                    if (is_dry_pocket(nx, ny, nz) || has_open_air(nx, ny + 1, nz)) {
                         best_dir = init_d;
                         break;
                     }
@@ -458,7 +473,7 @@ public:
                 }
             }
 
-            if (best_dir >= 0 && air_stuck_ticks_ < 25) {
+            if (best_dir >= 0 && air_stuck_ticks_ < 30) {
                 int ddx = kDirs[best_dir][0];
                 int ddy = kDirs[best_dir][1];
                 int ddz = kDirs[best_dir][2];
@@ -482,32 +497,57 @@ public:
                     }
                 }
             } else {
-                if (ctx.ksp) *ctx.ksp = true;
+                // Stuck under underwater cave ceiling: carve a horizontal 1x2 dry wall alcove instead of mining straight up into water/stone
+                static const int kH4[4][2] = {{1,0},{-1,0},{0,1},{0,-1}};
                 int mine_x = px, mine_y = -9999, mine_z = pz;
+                int best_hi = -1;
+                bool alcove_walk = false;
+                int walk_tx = px, walk_tz = pz;
+                for (int hi = 0; hi < 4; hi++) {
+                    int hx = px + kH4[hi][0], hz = pz + kH4[hi][1];
+                    int hx2 = px + kH4[hi][0] * 2, hz2 = pz + kH4[hi][1] * 2;
+                    uint16_t s1h = g_world.get(hx, feet_y + 1, hz);
+                    uint16_t s2h = g_world.get(hx2, feet_y + 1, hz2);
+                    bool w1 = (s1h < g_blockdata.nStates && g_blockdata.states[s1h].fluid != 0);
+                    bool w2 = (s2h < g_blockdata.nStates && g_blockdata.states[s2h].fluid != 0);
+                    if (w1 || w2) continue;
+                    bool b1h = !is_passable_place(hx, feet_y + 1, hz);
+                    bool b1f = !is_passable_place(hx, feet_y, hz);
+                    bool b2h = !is_passable_place(hx2, feet_y + 1, hz2);
+                    bool b2f = !is_passable_place(hx2, feet_y, hz2);
+                    if (b1h || b1f) {
+                        mine_x = hx; mine_z = hz; mine_y = b1h ? (feet_y + 1) : feet_y;
+                        best_hi = hi;
+                        break;
+                    } else if (b2h || b2f) {
+                        mine_x = hx2; mine_z = hz2; mine_y = b2h ? (feet_y + 1) : feet_y;
+                        best_hi = hi;
+                        alcove_walk = true;
+                        walk_tx = hx; walk_tz = hz;
+                        break;
+                    }
+                }
+                if (best_hi >= 0) {
+                    if (alcove_walk) {
+                        ctx.walk_toward(walk_tx + 0.5, walk_tz + 0.5, false, false);
+                    }
+                    if (mine_y != -9999) {
+                        if (const std::string* hn = g_blockdata.name_of(g_world.get(mine_x, mine_y, mine_z))) {
+                            ctx.equip_best_tool_for_block(*hn);
+                        }
+                        if (ctx.aim_at(mine_x + 0.5, mine_y + 0.5, mine_z + 0.5, 1.5f) && ctx.bot_mine) {
+                            *ctx.bot_mine = true;
+                        }
+                    }
+                    status_ = u8"水下凿壁开辟换气腔...";
+                    return;
+                }
+                if (ctx.ksp) *ctx.ksp = true;
                 if (!is_passable_place(px, head_y + 1, pz)) {
                     mine_y = head_y + 1;
                 } else if (!is_passable_place(px, head_y + 2, pz)) {
                     mine_y = head_y + 2;
-                } else {
-                    static const int kH4[4][2] = {{1,0},{-1,0},{0,1},{0,-1}};
-                    double best_hd = 1e9;
-                    for (int hi = 0; hi < 4; hi++) {
-                        int hx = px + kH4[hi][0], hz = pz + kH4[hi][1];
-                        if (!is_passable_place(hx, head_y + 1, hz)) {
-                            double hd = std::hypot(hx + 0.5 - g_player.x, hz + 0.5 - g_player.z);
-                            if (hd < best_hd) {
-                                best_hd = hd;
-                                mine_x = hx;
-                                mine_y = head_y + 1;
-                                mine_z = hz;
-                            }
-                        }
-                    }
-                    if (std::hypot(g_player.x - (px + 0.5), g_player.z - (pz + 0.5)) > 0.14) {
-                        ctx.walk_toward(px + 0.5, pz + 0.5, false, false);
-                    }
                 }
-                if (ctx.ksp) *ctx.ksp = true;
                 if (mine_y != -9999) {
                     if (const std::string* hn = g_blockdata.name_of(g_world.get(mine_x, mine_y, mine_z))) {
                         ctx.equip_best_tool_for_block(*hn);
@@ -778,6 +818,7 @@ public:
         rescuing_air_ = false;
         air_hold_ticks_ = 0;
         air_stuck_ticks_ = 0;
+        air_rescue_cd_ = 0;
         last_hp_ = 20.0;
         damage_alert_ticks_ = 0;
         recent_hits_ = 0;
@@ -791,6 +832,7 @@ private:
     int submerged_ticks_ = 0;
     int air_hold_ticks_ = 0;
     int air_stuck_ticks_ = 0;
+    int air_rescue_cd_ = 0;
     double air_anchor_x_ = 0.0, air_anchor_y_ = 0.0, air_anchor_z_ = 0.0;
     bool rescuing_air_ = false;
     double last_hp_ = 20.0;

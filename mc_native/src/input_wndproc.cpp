@@ -540,17 +540,21 @@ void on_key_down(int vk, bool is_repeat, bool is_rshift) {
 
             if (g_menu_open) {
                 if (wParam == VK_ESCAPE) {
-                if (g_world_loading.active) {
-                    cancel_world_loading();
-                    return;
-                }
+                    if (g_world_loading.active) {
+                        if (!g_world_loading.is_saving) cancel_world_loading();
+                        return;
+                    }
                     g_focused_field = 0;
                     if (g_menu_page == MenuPage::DIRECT_CONNECT || g_menu_page == MenuPage::ADD_EDIT_SERVER) {
                         g_menu_page = MenuPage::SERVER_LIST;
                     } else if (g_menu_page == MenuPage::CREATE_WORLD) {
                         g_menu_page = MenuPage::SINGLEPLAYER;
                     } else if (g_menu_page == MenuPage::SINGLEPLAYER) {
-                        g_menu_page = MenuPage::SERVER_LIST;
+                        if (g_sp_delete_modal_open) {
+                            g_sp_delete_modal_open = false;
+                        } else {
+                            g_menu_page = g_sp_return_page;
+                        }
                     } else if (g_menu_page == MenuPage::VIDEO || g_menu_page == MenuPage::CONFIG) {
                         g_menu_page = MenuPage::OPTIONS;
                     } else if (g_menu_page == MenuPage::OPTIONS) {
@@ -879,7 +883,7 @@ void on_key_down(int vk, bool is_repeat, bool is_rshift) {
 
             if (wParam == VK_ESCAPE) {
                 if (g_world_loading.active) {
-                    cancel_world_loading();
+                    if (!g_world_loading.is_saving) cancel_world_loading();
                     return;
                 }
                 if (g_meteor.gui_open) {
@@ -941,7 +945,8 @@ void on_key_down(int vk, bool is_repeat, bool is_rshift) {
                     } else if (g_menu_page == MenuPage::CONFIG) {
                         g_menu_page = g_config_return_page;
                     } else if (g_menu_page == MenuPage::SINGLEPLAYER) {
-                        g_menu_page = g_sp_return_page;
+                        if (g_sp_delete_modal_open) g_sp_delete_modal_open = false;
+                        else g_menu_page = g_sp_return_page;
                     } else if (g_menu_page != MenuPage::TITLE) {
                         g_menu_page = MenuPage::TITLE;
                     }
@@ -950,7 +955,11 @@ void on_key_down(int vk, bool is_repeat, bool is_rshift) {
                 } else {
                     g_menu_open = !g_menu_open;
                     if (g_menu_open) {
-                        g_menu_page = (has_active_session() || g_client.sync.has_spawned) ? MenuPage::PAUSE : MenuPage::TITLE;
+                        bool in_game = (has_active_session() || g_client.sync.has_spawned);
+                        g_menu_page = in_game ? MenuPage::PAUSE : MenuPage::TITLE;
+                        if (in_game && g_embedded_srv.is_running()) {
+                            g_sp_capture_icon_now = true;
+                        }
                     }
                     g_focused_field = 0;
                     lock_mouse(!g_menu_open);

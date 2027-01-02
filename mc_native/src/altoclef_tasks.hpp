@@ -156,3 +156,5 @@ void altoclef_build_task_tree(const std::vector<std::pair<std::string, int>>& ta
 std::shared_ptr<AltoTask> altoclef_make_smelt_task(const altoclef_cat::Entry* entry, int count);
 std::shared_ptr<AltoTask> altoclef_make_kill_loot_task(const std::string& key, int count, const std::string& mob_name);
 std::shared_ptr<AltoTask> altoclef_make_catalogued_list_task(const std::vector<std::pair<std::string, int>>& targets);
+bool altoclef_is_food_pts_key(const std::string& raw_key);
+std::string altoclef_food_strategy_label(int rem_pts, int& out_animals, int& out_cows, bool& out_fast_hunt);

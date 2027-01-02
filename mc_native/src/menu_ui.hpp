@@ -20,7 +20,7 @@ struct TitleMenuRects {
 TitleMenuRects get_title_menu_rects();
 
 struct PauseMenuRects {
-    MenuRect resume, options, meteor, servers, freecam, disconnect, quit;
+    MenuRect resume, options, servers, freecam, disconnect;
     
     float title_y = 0.0f, gs = 1.0f;
 };
@@ -45,7 +45,9 @@ void open_singleplayer_page();
 void open_create_world_page();
 void join_selected_world();
 void create_and_join_world();
-void get_sp_footer_rects(const MenuLayout& L, MenuRect r[5]);
+void refresh_sp_world_icons();
+void get_sp_footer_rects(const MenuLayout& L, MenuRect r1[2], MenuRect r2[3]);
+void get_sp_delete_modal_rects(MenuRect& del_btn, MenuRect& cancel_btn, float& gs);
 void get_create_world_tab_rects(const MenuLayout& L, MenuRect tabs[3]);
 void get_create_world_rects(const MenuLayout& L, MenuRect& name_r, MenuRect& seed_r, MenuRect grid[8]);
 int sp_cycle_random_tick_speed(int cur);

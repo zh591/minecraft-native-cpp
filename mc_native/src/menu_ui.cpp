@@ -108,8 +108,7 @@ PauseMenuRects get_pause_menu_rects(const MenuLayout& L) {
 
     P.options = { x0, y, hw, bh };
     P.servers = { x0 + hw + gap, y, hw, bh }; y += bh + rg;
-    P.disconnect = { x0, y, hw, bh };
-    P.quit = { x0 + hw + gap, y, hw, bh };
+    P.disconnect = { x0, y, w, bh };
     return P;
 }
 OptionsMenuRects get_options_menu_rects(const MenuLayout& L) {
@@ -162,13 +161,57 @@ MenuRect get_server_singleplayer_rect(const MenuLayout& L) {
     float bh = std::floor(34.0f * L.s);
     return { std::floor(14.0f * L.s), std::floor((L.hdr_h - bh) * 0.5f), bw, bh };
 }
-void get_sp_footer_rects(const MenuLayout& L, MenuRect r[5]) {
-    float hgap = std::floor(8.0f * L.s);
+void get_sp_footer_rects(const MenuLayout& L, MenuRect r1[2], MenuRect r2[3]) {
     float bh = std::floor(40.0f * L.s);
-    float y = L.ftr_y + std::floor((L.ftr_h - bh) * 0.5f);
-    float w = std::floor((L.full_w - 4.0f * hgap) / 5.0f);
-    for (int i = 0; i < 5; i++) {
-        r[i] = { L.left_x + i * (w + hgap), y, (i == 4) ? (L.full_w - 4.0f * (w + hgap)) : w, bh };
+    float vgap = std::floor(8.0f * L.s);
+    float hgap = std::floor(10.0f * L.s);
+    float y1 = L.ftr_y + std::floor(12.0f * L.s);
+    float y2 = y1 + bh + vgap;
+
+    float w1 = std::floor((L.full_w - hgap) / 2.0f);
+    r1[0] = { L.left_x, y1, w1, bh };
+    r1[1] = { L.left_x + w1 + hgap, y1, L.full_w - w1 - hgap, bh };
+
+    float w2 = std::floor((L.full_w - 2.0f * hgap) / 3.0f);
+    for (int i = 0; i < 3; i++) {
+        r2[i] = { L.left_x + i * (w2 + hgap), y2, (i == 2) ? (L.full_w - 2.0f * (w2 + hgap)) : w2, bh };
+    }
+}
+void get_sp_delete_modal_rects(MenuRect& del_btn, MenuRect& cancel_btn, float& gs) {
+    gs = get_gui_scale();
+    float bw = std::floor(std::min(150.0f * gs, ((float)g_win_w - 28.0f * gs) * 0.5f));
+    float bh = std::floor(20.0f * gs);
+    float gap = std::floor(8.0f * gs);
+    float total_w = bw * 2.0f + gap;
+    float x0 = std::floor(((float)g_win_w - total_w) * 0.5f);
+    float y0 = std::floor((float)g_win_h * 0.5f + 22.0f * gs);
+    del_btn = { x0, y0, bw, bh };
+    cancel_btn = { x0 + bw + gap, y0, bw, bh };
+}
+void refresh_sp_world_icons() {
+    for (auto& kv : g_sp_world_icon_tex) {
+        if (kv.second) glDeleteTextures(1, &kv.second);
+    }
+    g_sp_world_icon_tex.clear();
+    for (const auto& w : g_sp_worlds) {
+        if (w.icon_path.empty()) continue;
+        std::ifstream f(std::filesystem::u8path(w.icon_path), std::ios::binary);
+        if (!f) continue;
+        std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        if (bytes.empty()) continue;
+        int iw = 0, ih = 0;
+        std::vector<uint8_t> rgba;
+        if (!mc_png::decode_rgba(bytes, iw, ih, rgba, 512) || iw <= 0 || ih <= 0) continue;
+        GLuint tid = 0;
+        glGenTextures(1, &tid);
+        glBindTexture(GL_TEXTURE_2D, tid);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, iw, ih, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+        glBindTexture(GL_TEXTURE_2D, 0);
+        g_sp_world_icon_tex[w.name] = tid;
     }
 }
 void get_create_world_tab_rects(const MenuLayout& L, MenuRect tabs[3]) {
@@ -210,8 +253,10 @@ int sp_cycle_random_tick_speed(int cur) {
 }
 void open_singleplayer_page() {
     g_sp_worlds = g_embedded_srv.scan_worlds(exe_dir());
+    refresh_sp_world_icons();
     if (g_sp_selected >= (int)g_sp_worlds.size()) g_sp_selected = std::max(0, (int)g_sp_worlds.size() - 1);
     g_sp_delete_confirm_idx = -1;
+    g_sp_delete_modal_open = false;
     g_sp_status_msg.clear();
     g_menu_page = MenuPage::SINGLEPLAYER;
     g_focused_field = 0;
@@ -230,6 +275,9 @@ void open_create_world_page() {
 static void start_and_join_embedded_world(const std::string& wname, const std::string& seed, const SingleplayerWorldOptions& opts) {
     std::string user = ClientConfig::trim(g_client_cfg.last_user);
     if (user.empty()) user = "Steve";
+    g_sp_pending_icon_rgba.clear();
+    g_sp_capture_icon_now = false;
+    g_sp_icon_captured_once = false;
     g_world_loading.begin_singleplayer(wname, user);
     g_menu_open = false;
     g_focused_field = 0;
@@ -260,9 +308,10 @@ void join_selected_world() {
     start_and_join_embedded_world(we.name, "", we.opts);
 }
 void create_and_join_world() {
-    std::string name = ClientConfig::trim(g_sp_new_name);
-    if (name.empty()) name = "New World";
-    start_and_join_embedded_world(name, ClientConfig::trim(g_sp_new_seed), g_sp_new_opts);
+    std::string raw = ClientConfig::trim(g_sp_new_name);
+    if (raw.empty()) raw = "New World";
+    std::string unique_name = EmbeddedServerManager::make_unique_world_folder(raw);
+    start_and_join_embedded_world(unique_name, ClientConfig::trim(g_sp_new_seed), g_sp_new_opts);
 }
 void get_modal_footer_rects(const MenuLayout& L, MenuRect& primary, MenuRect& cancel) {
     float gap = std::floor(20.0f * L.s);
@@ -543,7 +592,6 @@ void render_menu_screens(bool render_world) {
                     ? (const char*)u8"保存并退回到标题屏幕"
                     : (const char*)u8"断开连接";
                 g_ui.draw_vanilla_button(P.disconnect.x, P.disconnect.y, P.disconnect.w, P.disconnect.h, disc_lbl, rect_hit(mx, my, P.disconnect), pts);
-                g_ui.draw_vanilla_button(P.quit.x, P.quit.y, P.quit.w, P.quit.h, (const char*)u8"退出游戏", rect_hit(mx, my, P.quit), pts);
             } else {
                 // Vanilla translucent header/list/footer bands with header & footer separator textures
                 float sep_h = std::max(2.0f, std::floor(2.0f * L.s));
@@ -580,7 +628,7 @@ void render_menu_screens(bool render_world) {
                 g_ui.draw_string(title, std::floor(L.cx - g_ui.text_width(title, ts) * 0.5f), title_y, ts, 1.0f, 1.0f, 1.0f, 1.0f, true);
             }
 
-            if (g_menu_page == MenuPage::SERVER_LIST) {
+            if (g_menu_page == MenuPage::SERVER_LIST || g_menu_page == MenuPage::SINGLEPLAYER) {
                 ensure_server_list_assets();
             }
             if (g_menu_page == MenuPage::OPTIONS) {
@@ -768,6 +816,7 @@ void render_menu_screens(bool render_world) {
                 int total = (int)g_sp_worlds.size();
                 int max_vis = std::max(1, (int)(L.list_h / get_server_row_stride(L)));
                 g_sp_scroll = std::max(0, std::min(g_sp_scroll, std::max(0, total - max_vis)));
+                bool modal_open = g_sp_delete_modal_open && (g_sp_selected >= 0 && g_sp_selected < total);
                 if (total == 0) {
                     std::string empty_msg = (const char*)u8"暂无本地存档，点击下方“创建新的世界”开始游玩";
                     g_ui.draw_string(empty_msg, std::floor(L.cx - g_ui.text_width(empty_msg, ts) * 0.5f),
@@ -779,7 +828,7 @@ void render_menu_screens(bool render_world) {
                         MenuRect rr = server_row_rect(L, vis);
                         if (rr.y + rr.h > L.list_y + L.list_h) break;
                         bool sel = (idx == g_sp_selected);
-                        bool hov = rect_hit(mx, my, rr);
+                        bool hov = !modal_open && rect_hit(mx, my, rr);
                         if (sel) {
                             g_ui.draw_rect(rr.x, rr.y, rr.w, rr.h, 0.80f, 0.80f, 0.80f, 0.95f);
                             g_ui.draw_rect(rr.x + 2.0f * L.s, rr.y + 2.0f * L.s, rr.w - 4.0f * L.s, rr.h - 4.0f * L.s, 0.0f, 0.0f, 0.0f, 0.82f);
@@ -788,27 +837,75 @@ void render_menu_screens(bool render_world) {
                         }
                         float icon_sz = std::floor(rr.h - 10.0f * L.s);
                         float ix = rr.x + 8.0f * L.s, iy = rr.y + 5.0f * L.s;
-                        if (g_tex_unknown_srv) g_ui.draw_tex_quad(g_tex_unknown_srv, ix, iy, icon_sz, icon_sz);
+                        GLuint icon_t = g_tex_unknown_srv;
+                        auto it_ic = g_sp_world_icon_tex.find(w.name);
+                        if (it_ic != g_sp_world_icon_tex.end() && it_ic->second) icon_t = it_ic->second;
+                        if (icon_t) {
+                            g_ui.draw_tex_quad(icon_t, ix, iy, icon_sz, icon_sz);
+                        } else {
+                            g_ui.draw_rect(ix, iy, icon_sz, icon_sz, 0.25f, 0.25f, 0.25f, 1.0f);
+                        }
+                        if (hov || sel) {
+                            bool icon_hov = !modal_open && rect_hit(mx, my, { ix, iy, icon_sz, icon_sz });
+                            GLuint join_t = (icon_hov && g_tex_srv_join_hl) ? g_tex_srv_join_hl : g_tex_srv_join;
+                            if (hov && join_t) {
+                                g_ui.draw_rect(ix, iy, icon_sz, icon_sz, 0.0f, 0.0f, 0.0f, 0.35f);
+                                g_ui.draw_tex_quad(join_t, ix, iy, icon_sz, icon_sz);
+                            }
+                        }
                         float tx = ix + icon_sz + 12.0f * L.s;
+                        std::string line2 = w.name + (w.mtime_str.empty() ? "" : (" (" + w.mtime_str + ")"));
                         g_ui.draw_string(w.name, tx, iy + 2.0f * L.s, ts, 1.0f, 1.0f, 1.0f, 1.0f, true);
-                        g_ui.draw_string(w.has_meta ? w.opts.summary_label() : std::string((const char*)u8"旧存档（点击进入后使用默认设置）"),
-                                         tx, iy + std::floor(24.0f * L.s), small_ts, 0.72f, 0.76f, 0.80f, 1.0f, true);
-                        g_ui.draw_string(std::string("worlds/") + w.name, tx, iy + std::floor(42.0f * L.s), small_ts, 0.56f, 0.59f, 0.64f, 1.0f, true);
+                        g_ui.draw_string(line2, tx, iy + std::floor(24.0f * L.s), small_ts, 0.56f, 0.58f, 0.62f, 1.0f, true);
+                        g_ui.draw_string(w.has_meta ? w.opts.summary_label() : std::string((const char*)u8"生存模式，普通，默认地形，版本：26.2"),
+                                         tx, iy + std::floor(42.0f * L.s), small_ts, 0.56f, 0.58f, 0.62f, 1.0f, true);
+                    }
+                    // Clean gray Vanilla-style scrollbar when overflowing
+                    if (total > max_vis) {
+                        float sb_w = std::max(6.0f, std::floor(6.0f * L.s));
+                        float sb_x = L.left_x + L.full_w + std::floor(6.0f * L.s);
+                        if (sb_x + sb_w > (float)g_win_w - 4.0f) sb_x = L.left_x + L.full_w - sb_w - 2.0f;
+                        float sb_y = L.list_y + 4.0f * L.s;
+                        float sb_h = L.list_h - 8.0f * L.s;
+                        g_ui.draw_rect(sb_x, sb_y, sb_w, sb_h, 0.0f, 0.0f, 0.0f, 0.45f);
+                        float frac = (float)max_vis / (float)total;
+                        float thumb_h = std::max(24.0f * L.s, sb_h * frac);
+                        float pos_frac = (float)g_sp_scroll / (float)std::max(1, total - max_vis);
+                        float thumb_y = sb_y + pos_frac * (sb_h - thumb_h);
+                        g_ui.draw_rect(sb_x, thumb_y, sb_w, thumb_h, 0.55f, 0.55f, 0.55f, 0.90f);
+                        g_ui.draw_rect(sb_x, thumb_y, sb_w - 1.0f, thumb_h - 1.0f, 0.78f, 0.78f, 0.78f, 0.95f);
                     }
                 }
                 if (!g_sp_status_msg.empty()) {
                     g_ui.draw_string(g_sp_status_msg, std::floor(L.cx - g_ui.text_width(g_sp_status_msg, small_ts) * 0.5f),
                                      L.ftr_y - std::floor(22.0f * L.s), small_ts, 1.0f, 0.40f, 0.40f, 1.0f, true);
                 }
-                MenuRect sr[5];
-                get_sp_footer_rects(L, sr);
+                MenuRect sr1[2], sr2[3];
+                get_sp_footer_rects(L, sr1, sr2);
                 bool has_sel = (g_sp_selected >= 0 && g_sp_selected < total);
-                bool del_armed = has_sel && (g_sp_delete_confirm_idx == g_sp_selected);
-                g_ui.draw_vanilla_button(sr[0].x, sr[0].y, sr[0].w, sr[0].h, (const char*)u8"进入世界", rect_hit(mx, my, sr[0]), ts, false, !has_sel);
-                g_ui.draw_vanilla_button(sr[1].x, sr[1].y, sr[1].w, sr[1].h, (const char*)u8"创建新的世界", rect_hit(mx, my, sr[1]), ts);
-                g_ui.draw_vanilla_button(sr[2].x, sr[2].y, sr[2].w, sr[2].h, del_armed ? (const char*)u8"确认删除?" : (const char*)u8"删除", rect_hit(mx, my, sr[2]), ts, del_armed, !has_sel);
-                g_ui.draw_vanilla_button(sr[3].x, sr[3].y, sr[3].w, sr[3].h, (const char*)u8"刷新", rect_hit(mx, my, sr[3]), ts);
-                g_ui.draw_vanilla_button(sr[4].x, sr[4].y, sr[4].w, sr[4].h, (const char*)u8"返回", rect_hit(mx, my, sr[4]), ts);
+                g_ui.draw_vanilla_button(sr1[0].x, sr1[0].y, sr1[0].w, sr1[0].h, (const char*)u8"进入选中的世界", !modal_open && rect_hit(mx, my, sr1[0]), ts, false, !has_sel);
+                g_ui.draw_vanilla_button(sr1[1].x, sr1[1].y, sr1[1].w, sr1[1].h, (const char*)u8"创建新的世界", !modal_open && rect_hit(mx, my, sr1[1]), ts);
+                g_ui.draw_vanilla_button(sr2[0].x, sr2[0].y, sr2[0].w, sr2[0].h, (const char*)u8"删除", !modal_open && rect_hit(mx, my, sr2[0]), ts, false, !has_sel);
+                g_ui.draw_vanilla_button(sr2[1].x, sr2[1].y, sr2[1].w, sr2[1].h, (const char*)u8"刷新", !modal_open && rect_hit(mx, my, sr2[1]), ts);
+                g_ui.draw_vanilla_button(sr2[2].x, sr2[2].y, sr2[2].w, sr2[2].h, (const char*)u8"返回", !modal_open && rect_hit(mx, my, sr2[2]), ts);
+
+                // Vanilla Modal Delete Confirmation Overlay
+                if (modal_open) {
+                    g_ui.draw_rect(0.0f, 0.0f, (float)g_win_w, (float)g_win_h, 0.0f, 0.0f, 0.0f, 0.78f);
+                    MenuRect del_b, can_b;
+                    float mgs = 1.0f;
+                    get_sp_delete_modal_rects(del_b, can_b, mgs);
+                    const std::string& wname = g_sp_worlds[g_sp_selected].name;
+                    std::string q1 = (const char*)u8"你确定要删除这个世界吗？";
+                    std::string q2 = std::string("'") + wname + (const char*)u8"' 将会永远消失！（真的很久！）";
+                    float y_mid = (float)g_win_h * 0.5f;
+                    g_ui.draw_string(q1, std::floor(L.cx - g_ui.text_width(q1, mgs * 1.15f) * 0.5f),
+                                     std::floor(y_mid - 32.0f * mgs), mgs * 1.15f, 1.0f, 1.0f, 1.0f, 1.0f, true);
+                    g_ui.draw_string(q2, std::floor(L.cx - g_ui.text_width(q2, mgs) * 0.5f),
+                                     std::floor(y_mid - 8.0f * mgs), mgs, 0.85f, 0.85f, 0.85f, 1.0f, true);
+                    g_ui.draw_vanilla_button(del_b.x, del_b.y, del_b.w, del_b.h, (const char*)u8"删除", rect_hit(mx, my, del_b), mgs);
+                    g_ui.draw_vanilla_button(can_b.x, can_b.y, can_b.w, can_b.h, (const char*)u8"取消", rect_hit(mx, my, can_b), mgs);
+                }
             } else if (g_menu_page == MenuPage::CREATE_WORLD) {
                 MenuRect tabs[3];
                 get_create_world_tab_rects(L, tabs);
@@ -837,7 +934,10 @@ void render_menu_screens(bool render_world) {
                 };
 
                 if (g_sp_create_tab == 0) {
-                    draw_text_input(nr, L.s, ts, (const char*)u8"世界名称 (保存至 worlds/ 目录)：", g_sp_new_name, g_focused_field == 1);
+                    draw_text_input(nr, L.s, ts, (const char*)u8"世界名称：", g_sp_new_name, g_focused_field == 1);
+                    std::string preview_dir = EmbeddedServerManager::make_unique_world_folder(ClientConfig::trim(g_sp_new_name).empty() ? "New World" : ClientConfig::trim(g_sp_new_name));
+                    std::string dir_hint = std::string((const char*)u8"将保存于：worlds/") + preview_dir;
+                    g_ui.draw_string(dir_hint, nr.x, nr.y + nr.h + std::floor(4.0f * L.s), small_ts * 0.9f, 0.62f, 0.65f, 0.70f, 1.0f, true);
                     std::string gm_lbl = std::string((const char*)u8"游戏模式：") +
                         (O.hardcore ? (const char*)u8"极限"
                                     : (O.gamemode == 1 ? (const char*)u8"创造"
@@ -1055,6 +1155,22 @@ void cancel_world_loading() {
 void update_world_loading_screen() {
     if (!g_world_loading.active) return;
 
+    if (g_world_loading.is_saving) {
+        double elapsed = NetClient::monotonic_now_sec() - g_world_loading.start_t;
+        if (g_world_loading.sp_stop_state.load() == 2 && elapsed >= 0.35) {
+            g_world_loading.join_stop_thread();
+            g_world_loading.is_saving = false;
+            g_world_loading.finish();
+            g_sp_worlds = g_embedded_srv.scan_worlds(exe_dir());
+            refresh_sp_world_icons();
+            g_menu_open = true;
+            g_menu_page = MenuPage::TITLE;
+            g_focused_field = 0;
+            lock_mouse(false);
+        }
+        return;
+    }
+
     int boot_st = g_world_loading.sp_boot_state.load();
     if (g_world_loading.is_singleplayer && !g_world_loading.connect_started) {
         if (boot_st == 2) {
@@ -1134,6 +1250,38 @@ void update_world_loading_screen() {
 
 void render_world_loading_screen(float aspect, double dt) {
     if (!g_world_loading.active) return;
+
+    if (g_world_loading.is_saving) {
+        if (g_panorama.ready()) {
+            g_panorama.render(aspect, (float)dt, false);
+            g_ui.apply_backdrop_blur(g_win_w, g_win_h,
+                                     (g_headless_mode && g_headless_fbo) ? g_headless_fbo : 0,
+                                     0.10f, 0.18f);
+        }
+        g_ui.draw_rect(0.0f, 0.0f, (float)g_win_w, (float)g_win_h, 0.05f, 0.05f, 0.07f, 0.88f);
+        float gs = get_gui_scale();
+        float ts = std::max(1.0f, std::round(std::min(gs, 2.0f)));
+        float cx = (float)g_win_w * 0.5f;
+        float cy = (float)g_win_h * 0.45f;
+        double elapsed = std::max(0.0, NetClient::monotonic_now_sec() - g_world_loading.start_t);
+        int dots = ((int)(elapsed * 3.0)) % 4;
+        std::string title = std::string((const char*)u8"正在保存世界") + std::string((size_t)dots, '.');
+        g_ui.draw_string(title, std::floor(cx - g_ui.text_width(title, ts) * 0.5f), std::floor(cy - 18.0f * ts), ts, 1.0f, 1.0f, 1.0f, 1.0f, true);
+        if (!g_world_loading.detail_zh.empty()) {
+            float dts = (ts >= 2.0f) ? 2.0f : 1.0f;
+            g_ui.draw_string(g_world_loading.detail_zh, std::floor(cx - g_ui.text_width(g_world_loading.detail_zh, dts) * 0.5f),
+                             std::floor(cy + 2.0f * ts), dts, 0.72f, 0.75f, 0.80f, 1.0f, true);
+        }
+        float bw = std::clamp(std::floor((float)g_win_w * 0.28f), 180.0f, 320.0f);
+        float bh = std::max(6.0f, std::floor(6.0f * std::max(1.0f, gs * 0.5f)));
+        float bx = std::floor(cx - bw * 0.5f);
+        float by = std::floor(cy + 24.0f * ts);
+        g_ui.draw_rect(bx, by, bw, bh, 0.18f, 0.18f, 0.22f, 0.95f);
+        float prog = (g_world_loading.sp_stop_state.load() == 2) ? 1.0f : std::min(0.88f, 0.15f + (float)elapsed * 0.45f);
+        g_world_loading.smooth_pct = std::max(g_world_loading.smooth_pct, prog * 100.0f);
+        g_ui.draw_rect(bx, by, bw * std::clamp(g_world_loading.smooth_pct / 100.0f, 0.0f, 1.0f), bh, 0.35f, 0.85f, 0.38f, 1.0f);
+        return;
+    }
 
     // Exact Java Edition LevelLoadingScreen ChunkStatus 11-color palette
     static const float kStageRGB[11][3] = {
@@ -1286,13 +1434,22 @@ void render_world_loading_screen(float aspect, double dt) {
 }
 
 void disconnect_to_title_screen() {
+    bool was_sp = g_embedded_srv.is_running();
+    std::string sp_wname = was_sp ? g_embedded_srv.active_world() : std::string();
+    std::string sp_wpath = was_sp ? g_embedded_srv.active_path() : std::string();
+    if (was_sp && !sp_wpath.empty() && g_sp_pending_icon_rgba.size() == 64u * 64u * 4u) {
+        save_rgba_to_png_file(std::filesystem::u8path(sp_wpath) / "icon.png", 64, 64, g_sp_pending_icon_rgba.data());
+    }
+    g_sp_pending_icon_rgba.clear();
+    g_sp_capture_icon_now = false;
+    g_sp_icon_captured_once = false;
+
     g_cmd_queue.clear();
     g_cmd_steps_log.clear();
     g_altoclef.stop();
     g_baritone.clear_goal();
     if (g_freecam.active) g_freecam.exit();
     g_client.disconnect();
-    g_embedded_srv.stop_world();
     g_client.sync.has_spawned = false;
     g_death_screen = {};
     g_inventory_open = false;
@@ -1303,6 +1460,14 @@ void disconnect_to_title_screen() {
     g_menu_page = MenuPage::TITLE;
     g_focused_field = 0;
     lock_mouse(false);
+
+    if (was_sp) {
+        g_world_loading.begin_saving_world(sp_wname);
+        g_world_loading.sp_stop_thread = std::thread([]() {
+            g_embedded_srv.stop_world();
+            g_world_loading.sp_stop_state.store(2);
+        });
+    }
 }
 
 DeathScreenRects get_death_screen_rects() {

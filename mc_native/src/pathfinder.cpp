@@ -52,6 +52,7 @@ bool BaritonePathfinder::compute_path_on_cache(const WorldCache& wc, const Block
     }
 
     const bool avoid_haz = cfg.baritone_avoid_hazards;
+    const bool start_in_water = pbt.water(wc_get(sx, sy, sz)) || pbt.water(wc_get(sx, sy + 1, sz));
 
     // Snap slightly mid-air / overhanging start to valid standing cell
     if (!pbt.solid_ground(wc_get(sx, sy - 1, sz), avoid_haz) &&
@@ -117,7 +118,17 @@ bool BaritonePathfinder::compute_path_on_cache(const WorldCache& wc, const Block
             }
         }
         if (cached < 0.0f) return false;
-        out_cost = cached;
+        float water_pen = 0.0f;
+        if (avoid_haz && !start_in_water) {
+            if (pbt.flags_of(wc_get(bx, by + 1, bz)) & BF_WATER) water_pen += 75.0f;
+            if ((pbt.flags_of(wc_get(bx + 1, by, bz)) & BF_WATER) ||
+                (pbt.flags_of(wc_get(bx - 1, by, bz)) & BF_WATER) ||
+                (pbt.flags_of(wc_get(bx, by, bz + 1)) & BF_WATER) ||
+                (pbt.flags_of(wc_get(bx, by, bz - 1)) & BF_WATER)) {
+                water_pen += 45.0f;
+            }
+        }
+        out_cost = cached + water_pen;
         return true;
     };
 
@@ -691,6 +702,10 @@ bool BaritonePathfinder::compute_path_on_cache(const WorldCache& wc, const Block
                 relax_edge(cur_idx, cx, cy, cz, cx, cy + 1, cz, MOVE_SWIM, 5.5 + bc, brk);
             }
         }
+        // 3b2. Vertical Swim Down (-1 to dive under cave overhangs)
+        if (in_water && cy > min_y + 2 && pbt.water(cur_below) && pbt.passable(cur_below, avoid_haz)) {
+            relax_edge(cur_idx, cx, cy, cz, cx, cy - 1, cz, MOVE_SWIM, 7.0, empty_brk);
+        }
 
         // 3c. Vertical Ladder/Vine Climb Up (+1)
         if (in_climb && pbt.climbable(wc_get(cx, cy + 1, cz))) {
@@ -1251,6 +1266,7 @@ BotInput BaritonePathfinder::tick_execute(const Player& player, World& world, co
             }
             stuck_ticks = std::min(stuck_ticks, 15); // mining takes time
             float exp_ticks = break_ticks_fn ? break_ticks_fn(bn) : 40.0f;
+            if (player.in_water) exp_ticks *= 5.0f;
             mine_step_budget = std::max(95, (int)std::min(exp_ticks + 60.0f, 1200.0f));
             status_text = std::string(u8"正在挖掘方块 | 剩余 ") + std::to_string(path.size() - cur_idx) + u8" 步" + eta_sfx;
             return bi;
@@ -1994,7 +2010,14 @@ BotInput BaritonePathfinder::tick_execute(const Player& player, World& world, co
             }
         } else if (step.move == MOVE_SWIM || player.in_water) {
             bool head_in_water = is_water_state(bd, world.get(px_b, (int)std::floor(player.y + player.eye_height), pz_b));
-            if (head_in_water || player.y < (double)step.y + 0.25 || step.y > py_b) bi.jump = true;
+            bool ceil_solid = !is_passable_state(bd, world.get(px_b, (int)std::floor(player.y + player.height + 0.2), pz_b), cfg.baritone_avoid_hazards);
+            if (step.y < py_b) {
+                bi.jump = false;
+            } else if (step.y > py_b) {
+                bi.jump = true;
+            } else {
+                bi.jump = (!ceil_solid && head_in_water) || (player.y < (double)step.y + 0.10);
+            }
         } else if (cfg.baritone_sprint && cfg.baritone_sprint_jump && player.on_ground && !player.in_lava &&
                    player.sprinting && yaw_rem < 0.20f && cur_idx + 4 < path.size()) {
             const PathStep& n1 = path[cur_idx + 1];
